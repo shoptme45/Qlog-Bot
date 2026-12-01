@@ -1,0 +1,17 @@
+{
+  "name": "qlog",
+  "version": "1.0.0",
+  "description": "Qlog — Multi-server Discord logging & backup bot with per-server isolation and role-based access control",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.22.3"
+  }
+}
