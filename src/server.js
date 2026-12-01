@@ -429,7 +429,8 @@ function createApp(client) {
     res.json({ backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   });
   api.post('/server-backups', ah(async (req, res) => {
-    const backup = await SB.createServerBackup(req.g, { type: 'manual', label: req.body?.label || null, createdBy: req.session.user.id });
+    const messagesPerChannel = req.body?.messagesPerChannel !== undefined ? Number(req.body.messagesPerChannel) : 50;
+    const backup = await SB.createServerBackup(req.g, { type: 'manual', label: req.body?.label || null, createdBy: req.session.user.id, messagesPerChannel });
     await M.backupNow().catch(() => {});
     res.json({ backup, backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   }));
@@ -457,6 +458,8 @@ function createApp(client) {
     const stats = await SB.restoreServerBackup(req.g, req.params.id, {
       clearExisting: !!req.body?.clearExisting,
       safetyBackup: req.body?.safetyBackup !== false,
+      restoreMessages: req.body?.restoreMessages !== false,
+      restoreEmojis: req.body?.restoreEmojis !== false,
       actorId: req.session.user.id,
     });
     res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });
@@ -467,6 +470,8 @@ function createApp(client) {
     const stats = await SB.restoreSnapshot(req.g, snap, {
       clearExisting: !!req.body?.clearExisting,
       safetyBackup: req.body?.safetyBackup !== false,
+      restoreMessages: req.body?.restoreMessages !== false,
+      restoreEmojis: req.body?.restoreEmojis !== false,
       actorId: req.session.user.id,
     });
     res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });

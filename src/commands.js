@@ -57,8 +57,9 @@ const defs = [
     .addSubcommand((s) => s.setName('remove').setDescription('Remove an automation').addIntegerOption((o) => o.setName('id').setDescription('Automation ID').setRequired(true))),
 
   new SlashCommandBuilder().setName('backup').setDescription('Manual & automatic full-server backups').setDefaultMemberPermissions(MANAGE)
-    .addSubcommand((s) => s.setName('create').setDescription('Take a manual full-server backup right now')
-      .addStringOption((o) => o.setName('label').setDescription('Optional label (e.g. before-reorg)')))
+    .addSubcommand((s) => s.setName('create').setDescription('Take a manual full-server backup (structure, text & images)')
+      .addStringOption((o) => o.setName('label').setDescription('Optional label (e.g. before-reorg)'))
+      .addIntegerOption((o) => o.setName('messages_per_channel').setDescription('Messages & images per channel (0–200, default 50)').setMinValue(0).setMaxValue(200)))
     .addSubcommand((s) => s.setName('list').setDescription('List saved backups and auto-backup schedule'))
     .addSubcommand((s) => s.setName('auto').setDescription('Configure automatic server backups')
       .addBooleanOption((o) => o.setName('enabled').setDescription('Turn automatic backups on or off').setRequired(true))
@@ -68,7 +69,8 @@ const defs = [
       .addIntegerOption((o) => o.setName('id').setDescription('Backup ID').setRequired(true)))
     .addSubcommand((s) => s.setName('restore').setDescription('Restore roles, channels & settings from a backup (owner or admin role)')
       .addIntegerOption((o) => o.setName('id').setDescription('Backup ID').setRequired(true))
-      .addBooleanOption((o) => o.setName('clear_existing').setDescription('Delete existing channels/roles before restoring (default: false)'))),
+      .addBooleanOption((o) => o.setName('clear_existing').setDescription('Delete existing channels/roles before restoring (default: false)'))
+      .addBooleanOption((o) => o.setName('restore_messages').setDescription('Replay saved messages & images into channels (default: true)'))),
 
   new SlashCommandBuilder().setName('adminrole').setDescription('Configure which role can edit bot settings (server owner only)')
     .addSubcommand((s) => s.setName('set').setDescription('Set the admin role allowed to edit settings')
@@ -205,15 +207,16 @@ const handlers = {
     const sub = i.options.getSubcommand();
     if (sub === 'create') {
       await i.deferReply(eph);
-      const b = await SB.createServerBackup(i.guild, { type: 'manual', label: i.options.getString('label'), createdBy: i.user.id });
-      return i.editReply({ content: `✅ Server backup **#${b.id}** created (${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis).` });
+      const mpc = i.options.getInteger('messages_per_channel');
+      const b = await SB.createServerBackup(i.guild, { type: 'manual', label: i.options.getString('label'), createdBy: i.user.id, messagesPerChannel: mpc ?? 50 });
+      return i.editReply({ content: `✅ Server backup **#${b.id}** created (${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis, ${b.message_count || 0} messages, ${b.media_count || 0} images/files).` });
     }
     if (sub === 'list') {
       const cfg = SB.getAutoConfig(i.guildId);
       const list = SB.listServerBackups(i.guildId);
       const head = `**Auto backup:** ${cfg.enabled ? `ON (every ${cfg.intervalHours}h, keeping latest ${cfg.keep})` : 'OFF'}`;
       const body = list.length
-        ? list.slice(0, 15).map((b) => `**#${b.id}** [${b.type}] <t:${Math.floor(b.created_at / 1000)}:R>${b.label ? ` — ${b.label}` : ''} (${b.role_count} roles, ${b.channel_count} channels)`).join('\n')
+        ? list.slice(0, 15).map((b) => `**#${b.id}** [${b.type}] <t:${Math.floor(b.created_at / 1000)}:R>${b.label ? ` — ${b.label}` : ''} (${b.role_count} roles, ${b.channel_count} channels, ${b.message_count || 0} msgs, ${b.media_count || 0} files)`).join('\n')
         : 'No server backups yet. Run `/backup create` or wait for the next auto backup.';
       return i.reply({ content: `${head}\n\n${body}`, ...eph });
     }
@@ -231,8 +234,12 @@ const handlers = {
     }
     if (sub === 'restore') {
       await i.deferReply(eph);
-      const stats = await SB.restoreServerBackup(i.guild, i.options.getInteger('id'), { clearExisting: !!i.options.getBoolean('clear_existing') });
-      return i.editReply({ content: `✅ Restore finished: ${stats.rolesCreated} role(s), ${stats.categoriesCreated} categor(y/ies), ${stats.channelsCreated} channel(s) created${stats.skipped ? ` (${stats.skipped} skipped due to hierarchy/permissions)` : ''}.` });
+      const stats = await SB.restoreServerBackup(i.guild, i.options.getInteger('id'), {
+        clearExisting: !!i.options.getBoolean('clear_existing'),
+        restoreMessages: i.options.getBoolean('restore_messages') !== false,
+        actorId: i.user.id,
+      });
+      return i.editReply({ content: `✅ Restore finished: ${stats.rolesCreated} role(s), ${stats.categoriesCreated} categor(y/ies), ${stats.channelsCreated} channel(s), ${stats.emojisCreated} emoji(s), ${stats.messagesRestored} message(s), ${stats.mediaRestored} image(s)/file(s) restored${stats.skipped ? ` (${stats.skipped} skipped)` : ''}.` });
     }
   },
 

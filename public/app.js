@@ -183,6 +183,9 @@ async function pgBackups(main) {
   const kv = (rows) => h('div', { class: 'kv' }, rows.map(([a, b]) => [h('span', {}, a), h('span', {}, b)]));
 
   const labelIn = h('input', { class: 'inp', placeholder: 'Optional label (e.g. before role update)', disabled: !editable, 'aria-label': 'Backup label' });
+  const msgCapSel = h('select', { class: 'sel', disabled: !editable, 'aria-label': 'Messages and images per channel' },
+    [['50', '50 messages + images / channel'], ['100', '100 messages + images / channel'], ['200', '200 messages + images / channel'], ['0', 'Structure only (no messages)']].map(([v, n]) => h('option', { value: v }, n)));
+  msgCapSel.value = '50';
   const autoOn = h('input', { type: 'checkbox', disabled: !editable, 'aria-label': 'Automatic backups enabled' });
   autoOn.checked = data.auto.enabled;
   const intSel = h('select', { class: 'sel', disabled: !editable, 'aria-label': 'Auto backup interval' },
@@ -221,7 +224,7 @@ async function pgBackups(main) {
     resultEl.replaceChildren(h('section', { class: 'card banner' },
       pill('Restored', 'ok'),
       h('span', { class: 'mut' },
-        `${label}: ${stats.rolesCreated} role(s) created, ${stats.rolesUpdated} updated · ${stats.categoriesCreated} categor(y/ies) created · ${stats.channelsCreated} channel(s) created, ${stats.channelsUpdated} updated` +
+        `${label}: ${stats.rolesCreated} role(s) created, ${stats.rolesUpdated} updated · ${stats.categoriesCreated} categor(y/ies) · ${stats.channelsCreated} channel(s) created, ${stats.channelsUpdated} updated · ${stats.emojisCreated || 0} emoji(s) · ${stats.messagesRestored || 0} message(s), ${stats.mediaRestored || 0} image(s)/file(s)` +
         (stats.safetyBackupId ? ` · Safety backup #${stats.safetyBackupId} saved` : '') +
         (stats.skipped ? ` · ${stats.skipped} skipped (hierarchy/perms)` : ''))));
   };
@@ -231,14 +234,20 @@ async function pgBackups(main) {
     drawList();
     let mode = 'safe';
     let safety = true;
+    let restoreMsgs = true;
+    let restoreEmojis = true;
 
     const renderPanel = () => {
       const modeSel = h('select', { class: 'sel', 'aria-label': 'Restore mode', onchange: (e) => { mode = e.target.value; renderPanel(); } },
         h('option', { value: 'safe' }, 'Safe revert — update existing roles/channels/permissions & recreate missing ones'),
-        h('option', { value: 'exact' }, 'Full exact revert — delete extra channels/roles & rebuild this exact version'));
+        h('option', { value: 'exact' }, 'Full exact revert — delete extra channels/roles & rebuild exact version (replays all text & images)'));
       modeSel.value = mode;
       const safetyBox = h('input', { type: 'checkbox', 'aria-label': 'Create pre-restore safety backup', onchange: (e) => { safety = e.target.checked; renderPanel(); } });
       safetyBox.checked = safety;
+      const msgsBox = h('input', { type: 'checkbox', 'aria-label': 'Restore channel text and images', onchange: (e) => { restoreMsgs = e.target.checked; renderPanel(); } });
+      msgsBox.checked = restoreMsgs;
+      const emojiBox = h('input', { type: 'checkbox', 'aria-label': 'Restore custom emojis', onchange: (e) => { restoreEmojis = e.target.checked; renderPanel(); } });
+      emojiBox.checked = restoreEmojis;
 
       const goBtn = h('button', { class: 'btn' }, `Confirm & revert server to ${target.shortTitle}`);
       const cancelBtn = h('button', { class: 'btn g', onclick: () => { activeRestoreId = null; restoreSlot.replaceChildren(); drawList(); } }, 'Cancel');
@@ -253,8 +262,8 @@ async function pgBackups(main) {
         act(async () => {
           try {
             const r = target.snapshot
-              ? await api('/server-backups/restore-json', { method: 'POST', body: { snapshot: target.snapshot, clearExisting: exact, safetyBackup: safety } })
-              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety } });
+              ? await api('/server-backups/restore-json', { method: 'POST', body: { snapshot: target.snapshot, clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } })
+              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } });
             if (r.backups) data.backups = r.backups;
             st = await api('/storage');
             activeRestoreId = null;
@@ -276,6 +285,8 @@ async function pgBackups(main) {
           h('div', { class: 'step active' }, h('b', {}, '2. Revert mode'), mode === 'safe' ? 'Safe revert (update + recreate)' : 'Full exact revert (rebuild 1:1)'),
           h('div', { class: 'step' }, h('b', {}, '3. Apply & verify'), safety ? 'Saves safety backup first' : 'No safety backup')),
         modeSel,
+        h('label', { class: 'row' }, msgsBox, h('span', {}, 'Restore channel text messages & images (replays via webhook with original names/avatars)')),
+        h('label', { class: 'row' }, emojiBox, h('span', {}, 'Restore missing custom emojis & server icon/banner')),
         h('label', { class: 'row' }, safetyBox, h('span', {}, 'Create a pre-restore safety backup first (so you can undo anytime)')),
         h('div', { class: 'row wrap' }, goBtn, cancelBtn)));
     };
@@ -306,7 +317,7 @@ async function pgBackups(main) {
       h('span', {},
         pill(b.type === 'auto' ? 'Auto' : 'Manual', b.type === 'auto' ? 'pro' : 'ok'), ' ',
         h('b', {}, `#${b.id}`), b.label ? ` · ${b.label}` : '',
-        h('span', { class: 'mut' }, ` · ${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis · ${bytes(b.size_bytes)} · ${ago(b.created_at)}`)),
+        h('span', { class: 'mut' }, ` · ${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis, ${b.message_count || 0} msgs, ${b.media_count || 0} images/files · ${bytes(b.size_bytes)} · ${ago(b.created_at)}`)),
       h('div', { class: 'row' },
         editable ? h('button', { class: 'btn sm', onclick: () => openRestorePanel({
           id: b.id,
@@ -328,7 +339,7 @@ async function pgBackups(main) {
   drawList();
 
   mount(main, 
-    head('Server backups', `Create manual/auto snapshots of ${S.me.guild.name}, view storage, and revert to any saved version.`,
+    head('Server backups', `Full encrypted snapshots of ${S.me.guild.name} — roles, channels, permissions, emojis, icon/banner, text messages & images.`,
       editable ? h('button', { class: 'btn g', onclick: () => fileIn.click() }, 'Restore from JSON') : null,
       fileIn),
     readOnlyNotice(),
@@ -339,12 +350,14 @@ async function pgBackups(main) {
         h('div', { class: 'row' },
           h('div', { class: 'grow' }, labelIn),
           h('button', { class: 'btn', style: 'white-space:nowrap', disabled: !editable, onclick: () => act(async () => {
-            const r = await api('/server-backups', { method: 'POST', body: { label: labelIn.value.trim() || null } });
+            toast('Backing up server, messages & images…');
+            const r = await api('/server-backups', { method: 'POST', body: { label: labelIn.value.trim() || null, messagesPerChannel: Number(msgCapSel.value) } });
             labelIn.value = '';
             data = { backups: r.backups, auto: r.auto };
             st = await api('/storage');
             drawStorage(); drawAuto(); drawList();
           }, 'Server backup created') }, 'Back up now')),
+        msgCapSel,
         h('div', { class: 'divider' }),
         h('label', { class: 'row' }, autoOn, h('span', {}, 'Enable automatic scheduled backups')),
         h('div', { class: 'grid2' }, intSel, keepSel),

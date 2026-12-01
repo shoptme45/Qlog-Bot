@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS server_backups(
   category_count INTEGER DEFAULT 0,
   channel_count INTEGER DEFAULT 0,
   emoji_count INTEGER DEFAULT 0,
+  message_count INTEGER DEFAULT 0,
+  media_count INTEGER DEFAULT 0,
+  media_dir TEXT,
   file_path TEXT NOT NULL,
   size_bytes INTEGER DEFAULT 0
 );
@@ -72,6 +75,9 @@ addCol('logs', 'payload', 'TEXT');
 addCol('logs', 'ref', 'TEXT');
 addCol('messages', 'ignored', 'INTEGER DEFAULT 0');
 addCol('messages', 'deleted', 'INTEGER DEFAULT 0');
+addCol('server_backups', 'message_count', 'INTEGER DEFAULT 0');
+addCol('server_backups', 'media_count', 'INTEGER DEFAULT 0');
+addCol('server_backups', 'media_dir', 'TEXT');
 
 if (typeof db.backup !== 'function') {
   db.backup = async (dest) => {
