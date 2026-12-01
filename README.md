@@ -6,7 +6,7 @@ A multi-server Discord logging & backup bot and web dashboard with all features 
 1. https://discord.com/developers/applications → New Application → **Bot**. Copy the token.
 2. Bot → **Privileged Gateway Intents**: enable **Server Members** and **Message Content**, and make sure **Requires OAuth2 Code Grant** is **OFF**.
 3. Invite the bot (replace `CLIENT_ID`):
-   `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot%20applications.commands&permissions=1099511745696`
+   `https://discord.com/oauth2/authorize?client_id=CLIENT_ID&scope=bot%20applications.commands&permissions=`
 4. OAuth2 → copy the **Client ID** and **Client Secret**, and add this redirect: `http://localhost:3000/auth/callback`
 5. `cp .env.example .env` and fill it in (leave `GUILD_ID=` blank to manage multiple servers).
 6. `npm install && npm start` (Node 22.5+, uses built-in `node:sqlite`), then open http://localhost:3000 and log in with Discord.
