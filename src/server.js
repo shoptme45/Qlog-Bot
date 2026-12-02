@@ -50,7 +50,7 @@ function guildFilesBytes(guildId) {
 }
 
 function healthReport(client, g) {
-  const me = g.members.me;
+  const me = g.members?.me;
   const rows = db.prepare('SELECT * FROM channels WHERE guild_id=?').all(g.id);
   const byCat = Object.fromEntries(rows.map((r) => [r.category, r]));
   const channels = {};
@@ -87,6 +87,7 @@ function healthReport(client, g) {
 function createApp(client) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
   let baseHost = null;
   try { baseHost = new URL(config.baseUrl).host; } catch {}
@@ -100,7 +101,7 @@ function createApp(client) {
     });
     next();
   });
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   const sessions = new Map();
   const states = new Map();
@@ -132,6 +133,7 @@ function createApp(client) {
       console.warn('OAuth callback error from Discord:', error);
       return res.status(400).send(`Discord canceled login (${error}). <a href="/">Go back</a>`);
     }
+    if (!code) return res.status(400).send('Missing Discord authorization code. <a href="/">Go back</a>');
     const cookieSt = cookies(req).st;
     const stateExp = state ? states.get(state) : 0;
     if (!state || !(stateExp > Date.now())) {
@@ -215,7 +217,7 @@ function createApp(client) {
       guild: { id: g.id, name: g.name, memberCount: g.memberCount, icon: g.icon },
       guilds,
       inviteUrl,
-      bot: { tag: client.user.tag, ping: Math.round(client.ws.ping), uptimeSec: Math.round(process.uptime()), node: process.version, serverCount: client.guilds.cache.size },
+      bot: { tag: client.user?.tag || 'Qlog', ping: Math.max(0, Math.round(client.ws?.ping || 0)), uptimeSec: Math.round(process.uptime()), node: process.version, serverCount: client.guilds.cache.size },
     });
   }));
 
