@@ -113,11 +113,50 @@ async function pgLanding() {
       grid)));
 }
 
+const hasNativeSwitch = typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
+if (!globalThis.CommandEvent) {
+  globalThis.CommandEvent = class CommandEvent extends Event {
+    constructor(type, { source, command, ...options } = {}) {
+      super(type, options);
+      this.source = source;
+      this.command = command;
+    }
+  };
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented) return;
+    const button = event.composedPath().find((el) => el.matches?.('button[commandfor]'));
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
+    const target = button.getRootNode().getElementById(button.getAttribute('commandfor'));
+    const command = button.getAttribute('command');
+    if (target && command) {
+      target.dispatchEvent(new CommandEvent('command', { command, source: button }));
+    }
+  });
+}
+
+function switchInput({ id, name, checked, disabled, describedby }) {
+  const props = {
+    type: 'checkbox',
+    id,
+    name,
+    switch: true,
+    checked: !!checked,
+    disabled: !!disabled,
+  };
+  if (describedby) props['aria-describedby'] = describedby;
+  if (!hasNativeSwitch) {
+    props.role = 'switch';
+    props.class = 'switch-ctrl';
+  }
+  return h('input', props);
+}
+
 // ---------- shell (inside a selected server) ----------
 const NAV = [
   ['overview', 'Overview', 'overview'],
   ['logging/channels', 'Logging', 'logging'],
   ['logs', 'Live logs', 'logs'],
+  ['voice', 'Voice', 'voice'],
   ['automations', 'Automations', 'automations'],
   ['backups', 'Backups', 'backups'],
   ['settings', 'Settings', 'settings'],
@@ -132,7 +171,7 @@ function shell(active, main) {
           : h('i', { class: 'av' }, S.me.guild.name[0]),
         h('span', { class: 'grow', style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, S.me.guild.name, h('small', {}, roleLabel(S.me.access.role)))),
       h('button', { class: 'nav-back', onclick: goToServerSelect }, '← Select server'),
-      NAV.map(([k, n, g]) => h('a', { href: '#/' + k, class: g === active ? 'on' : '' }, n)),
+      h('nav', { class: 'nav-links', 'aria-label': 'Primary' }, NAV.map(([k, n, g]) => h('a', { href: '#/' + k, class: g === active ? 'on' : '' }, n))),
       h('div', { class: 'grow' })),
     main));
 }
@@ -544,6 +583,271 @@ async function pgAuto(main) {
       h('section', { class: 'card' }, h('h2', { class: 'h2' }, 'Your automations'), note, list)));
 }
 
+// ---------- voice protection (silent opus frames + auto-reconnect) ----------
+async function pgVoice(main) {
+  let v = await api('/voice');
+  const editable = canEdit();
+  let busy = false;
+
+  const statusPill = h('span', {});
+  const spinner = h('progress', { class: 'loading-spinner', 'aria-label': 'Updating voice connection', hidden: true });
+  const kvBox = h('div', { class: 'kv' });
+  const noticeBox = h('div', {});
+  const formStatus = h('span', { class: 'mut', role: 'status', 'aria-live': 'polite' });
+
+  const chSel = h('select', { class: 'sel', id: 'vc-channel', name: 'channelId', disabled: !editable, 'aria-describedby': 'vc-channel-hint' },
+    h('option', { value: '' }, v.voiceChannels.length ? 'Select a voice channel…' : 'No voice channels found'),
+    v.voiceChannels.map((c) => h('option', { value: c.id }, '🔊 ' + c.name)));
+  chSel.value = v.config.channelId || '';
+
+  const silentSw = switchInput({ id: 'vc-silent', name: 'silentFrames', checked: v.config.silentFrames, disabled: !editable, describedby: 'vc-silent-hint' });
+  const intervalIn = h('input', {
+    class: 'inp',
+    id: 'vc-interval',
+    name: 'intervalSec',
+    type: 'number',
+    min: 5,
+    max: 120,
+    step: 1,
+    inputmode: 'numeric',
+    required: true,
+    value: v.config.intervalSec,
+    disabled: !editable,
+    'aria-describedby': 'vc-interval-hint vc-interval-err',
+  });
+  const intervalErr = h('span', { class: 'field-err', id: 'vc-interval-err', hidden: true });
+  const reconnectSw = switchInput({ id: 'vc-reconnect', name: 'autoReconnect', checked: v.config.autoReconnect, disabled: !editable, describedby: 'vc-reconnect-hint' });
+  const deafSw = switchInput({ id: 'vc-deaf', name: 'selfDeaf', checked: v.config.selfDeaf, disabled: !editable, describedby: 'vc-deaf-hint' });
+
+  const validateInterval = (showError) => {
+    const raw = intervalIn.value.trim();
+    const num = Number(raw);
+    let msg = '';
+    if (!raw || !Number.isInteger(num) || num < 5 || num > 120) {
+      msg = 'Enter a whole number between 5 and 120 seconds.';
+    }
+    intervalIn.setCustomValidity(msg);
+    if (msg && showError) {
+      intervalIn.setAttribute('aria-invalid', 'true');
+      intervalErr.textContent = msg;
+      intervalErr.hidden = false;
+    } else if (!msg) {
+      intervalIn.removeAttribute('aria-invalid');
+      intervalErr.textContent = '';
+      intervalErr.hidden = true;
+    }
+    return !msg;
+  };
+  let intervalTouched = false;
+  intervalIn.addEventListener('blur', () => { intervalTouched = true; validateInterval(true); });
+  intervalIn.addEventListener('input', () => { if (intervalTouched) validateInterval(true); else { intervalIn.setCustomValidity(''); intervalIn.removeAttribute('aria-invalid'); intervalErr.hidden = true; } });
+
+  const btnJoin = h('button', { type: 'button', class: 'btn', commandfor: 'voice-control-panel', command: '--voice-join', 'aria-disabled': !editable ? 'true' : null }, 'Join voice channel');
+  const btnSend = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-send-silent' }, 'Send silent Opus frame');
+  const btnToggleSilent = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-toggle-silent', 'aria-pressed': String(v.config.silentFrames) }, '');
+  const btnToggleReconnect = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-toggle-reconnect', 'aria-pressed': String(v.config.autoReconnect) }, '');
+  const btnLeave = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-leave' }, 'Disconnect');
+  const btnRefresh = h('button', { type: 'button', class: 'btn g sm', commandfor: 'voice-control-panel', command: '--voice-refresh' }, 'Refresh');
+  const btnSave = h('button', { type: 'submit', class: 'btn', 'aria-disabled': !editable ? 'true' : null }, 'Save voice settings');
+
+  const syncButtons = () => {
+    const st = v.state, cfg = v.config;
+    const ready = st.status === 'ready';
+    const disconnected = st.status === 'disconnected';
+    btnToggleSilent.textContent = `Silent frames: ${cfg.silentFrames ? 'ON' : 'OFF'}`;
+    btnToggleSilent.setAttribute('aria-pressed', String(cfg.silentFrames));
+    btnToggleReconnect.textContent = `Auto-reconnect: ${cfg.autoReconnect ? 'ON' : 'OFF'}`;
+    btnToggleReconnect.setAttribute('aria-pressed', String(cfg.autoReconnect));
+
+    const setDisabled = (btn, off) => {
+      if (off) btn.setAttribute('aria-disabled', 'true');
+      else btn.removeAttribute('aria-disabled');
+    };
+    setDisabled(btnJoin, !editable || busy);
+    setDisabled(btnSend, !editable || busy || !ready);
+    setDisabled(btnToggleSilent, !editable || busy);
+    setDisabled(btnToggleReconnect, !editable || busy);
+    setDisabled(btnLeave, !editable || busy || disconnected);
+    setDisabled(btnRefresh, busy);
+    setDisabled(btnSave, !editable || busy);
+    spinner.hidden = !busy;
+  };
+
+  const renderState = () => {
+    const st = v.state, cfg = v.config;
+    let label = 'Disconnected', cls = '';
+    if (st.status === 'ready') { label = 'Connected'; cls = 'ok'; }
+    else if (st.status === 'reconnecting') { label = `Reconnecting (attempt #${st.reconnectAttempts})`; cls = 'warn'; }
+    else if (st.status === 'connecting' || st.status === 'signalling') { label = 'Connecting…'; cls = 'warn'; }
+    else if (st.modDisconnected) { label = 'Stopped · Moderator disconnected'; cls = 'bad'; }
+
+    statusPill.replaceChildren(pill(label, cls));
+
+    const rows = [
+      ['Channel', st.channelName ? `🔊 ${st.channelName}` : (st.channelId || 'Not selected')],
+      ['Silent Opus frames', cfg.silentFrames ? `Enabled (every ${cfg.intervalSec}s)` : 'Disabled'],
+      ['Frames sent', st.lastFrameAt ? `${st.framesSent.toLocaleString()} · last ${ago(st.lastFrameAt)}` : String(st.framesSent.toLocaleString())],
+      ['Auto-reconnect', cfg.autoReconnect ? 'Enabled (skips 4014 mod kicks via Audit Log)' : 'Disabled'],
+      ['Connected since', st.connectedAt && st.status === 'ready' ? ago(st.connectedAt) : '—'],
+      ['Voice WS ping', st.wsPing != null ? `${Math.round(st.wsPing)} ms` : '—'],
+    ];
+    if (st.lastDisconnectReason) rows.push(['Last event', st.lastDisconnectReason]);
+    if (st.lastError) rows.push(['Last error', st.lastError]);
+    kvBox.replaceChildren(...rows.flatMap(([k, val]) => [h('span', {}, k), h('span', {}, val)]));
+
+    if (st.modDisconnected) {
+      noticeBox.replaceChildren(h('div', { class: 'card banner', role: 'status' },
+        pill('4014 Audit Log Check', 'warn'),
+        h('span', { class: 'mut' }, 'Auto-reconnect was skipped because Audit Logs recorded a moderator disconnecting the bot.')));
+    } else {
+      noticeBox.replaceChildren();
+    }
+    syncButtons();
+  };
+
+  const syncFormInputs = () => {
+    chSel.value = v.config.channelId || '';
+    silentSw.checked = v.config.silentFrames;
+    intervalIn.value = String(v.config.intervalSec);
+    reconnectSw.checked = v.config.autoReconnect;
+    deafSw.checked = v.config.selfDeaf;
+  };
+
+  const runAction = async (fn, okMsg) => {
+    if (busy) return;
+    busy = true;
+    syncButtons();
+    try {
+      const next = await fn();
+      if (next) { v = next; renderState(); syncFormInputs(); }
+      if (okMsg) toast(okMsg);
+    } catch (e) {
+      if (e.message !== 'auth') toast(e.message, 'err');
+    } finally {
+      busy = false;
+      syncButtons();
+    }
+  };
+
+  const panel = h('section', { class: 'card stack', id: 'voice-control-panel' },
+    h('div', { class: 'bar' },
+      h('div', { class: 'row' }, h('h2', { class: 'h2', style: 'margin:0' }, 'Live voice controls'), spinner),
+      h('div', { class: 'row' }, statusPill, btnRefresh)),
+    kvBox,
+    h('div', { class: 'voice-actions' }, btnJoin, btnSend, btnToggleSilent, btnToggleReconnect, btnLeave));
+
+  const commandHandlers = {
+    '--voice-join': () => {
+      if (!editable) return toast('Only the server owner or configured admin role can control voice.', 'err');
+      const channelId = chSel.value || v.config.channelId;
+      if (!channelId) { chSel.focus(); return toast('Select a voice channel first', 'err'); }
+      return runAction(() => api('/voice/join', { method: 'POST', body: { channelId } }), 'Connecting to voice channel');
+    },
+    '--voice-leave': () => {
+      if (!editable || v.state.status === 'disconnected') return;
+      return runAction(() => api('/voice/leave', { method: 'POST', body: {} }), 'Disconnected from voice channel');
+    },
+    '--voice-send-silent': () => {
+      if (!editable) return toast('Only the server owner or configured admin role can send frames.', 'err');
+      if (v.state.status !== 'ready') return toast('Connect to a voice channel first', 'err');
+      return runAction(() => api('/voice/silent-frame', { method: 'POST', body: {} }), 'Silent Opus frame sent');
+    },
+    '--voice-toggle-silent': () => {
+      if (!editable) return toast('Only the server owner or configured admin role can edit settings.', 'err');
+      return runAction(() => api('/voice/settings', { method: 'PUT', body: { silentFrames: !v.config.silentFrames } }),
+        `Silent Opus frames ${!v.config.silentFrames ? 'enabled' : 'disabled'}`);
+    },
+    '--voice-toggle-reconnect': () => {
+      if (!editable) return toast('Only the server owner or configured admin role can edit settings.', 'err');
+      return runAction(() => api('/voice/settings', { method: 'PUT', body: { autoReconnect: !v.config.autoReconnect } }),
+        `Auto-reconnect ${!v.config.autoReconnect ? 'enabled' : 'disabled'}`);
+    },
+    '--voice-refresh': () => runAction(() => api('/voice'), 'Voice status refreshed'),
+  };
+
+  panel.addEventListener('command', (event) => {
+    if (event.source?.getAttribute('aria-disabled') === 'true') return;
+    const handler = commandHandlers[event.command];
+    if (handler) handler();
+  });
+
+  const settingsForm = h('form', {
+    class: 'card stack',
+    'aria-labelledby': 'voice-settings-heading',
+    novalidate: true,
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (busy) return;
+      if (!editable) return toast('Only the server owner or configured admin role can save settings.', 'err');
+      intervalTouched = true;
+      if (!validateInterval(true)) {
+        intervalIn.focus();
+        return;
+      }
+      runAction(async () => {
+        const res = await api('/voice/settings', {
+          method: 'PUT',
+          body: {
+            channelId: chSel.value || null,
+            silentFrames: silentSw.checked,
+            intervalSec: Number(intervalIn.value),
+            autoReconnect: reconnectSw.checked,
+            selfDeaf: deafSw.checked,
+          },
+        });
+        formStatus.textContent = 'Settings saved.';
+        return res;
+      }, 'Voice protection settings saved');
+    },
+  },
+  h('h2', { class: 'h2', id: 'voice-settings-heading', style: 'margin:0' }, 'Voice protection settings'),
+  h('fieldset', { class: 'fieldset' },
+    h('legend', {}, 'Keep-alive & reconnect configuration'),
+    h('div', { class: 'field' },
+      h('label', { for: 'vc-channel' }, 'Default voice channel'),
+      h('span', { class: 'field-hint', id: 'vc-channel-hint' }, 'Channel used by Join voice channel and automatic startup restore.'),
+      chSel),
+    h('div', { class: 'switch-row' },
+      silentSw,
+      h('label', { for: 'vc-silent' },
+        'Send Silent Opus Frames (Beat Idle Timeout)',
+        h('small', { id: 'vc-silent-hint' }, 'Periodically transmits a 3-byte silent Opus packet (0xF8 0xFF 0xFE) to prevent Discord auto-kicks for inactivity.'))),
+    h('div', { class: 'field' },
+      h('label', { for: 'vc-interval' }, 'Silent frame interval (seconds)'),
+      h('span', { class: 'field-hint', id: 'vc-interval-hint' }, 'Recommended: 15–30 seconds (allowed range: 5–120 seconds).'),
+      intervalIn,
+      intervalErr),
+    h('div', { class: 'switch-row' },
+      reconnectSw,
+      h('label', { for: 'vc-reconnect' },
+        'Auto-Reconnect on Voice Server Drops',
+        h('small', { id: 'vc-reconnect-hint' }, 'Automatically rejoins after voice server/network drops. On close code 4014, checks Audit Logs and skips reconnect if a moderator disconnected the bot.'))),
+    h('div', { class: 'switch-row' },
+      deafSw,
+      h('label', { for: 'vc-deaf' },
+        'Self-Deafen in voice channel',
+        h('small', { id: 'vc-deaf-hint' }, 'Saves bandwidth and indicates the bot is not recording audio.')))),
+  h('div', { class: 'bar' },
+    formStatus,
+    btnSave));
+
+  renderState();
+  mount(main,
+    head('Voice protection', 'Keep the bot in voice with silent Opus frames and smart Audit-Log-aware auto-reconnect.'),
+    readOnlyNotice(),
+    noticeBox,
+    h('div', { class: 'grid2' }, panel, settingsForm));
+
+  live = new EventSource(guildUrl('/api/stream'));
+  live.addEventListener('voice', (m) => {
+    try {
+      const next = JSON.parse(m.data);
+      v = { ...v, config: next.config, state: next.state };
+      renderState();
+    } catch { /* ignore parse error */ }
+  });
+}
+
 // ---------- settings ----------
 async function pgSettings(main) {
   await refreshCfg();
@@ -589,6 +893,7 @@ const ROUTES = {
   'logging/format': [pgFormat, 'logging'],
   'logging/retention': [pgRetention, 'logging'],
   logs: [pgLogs, 'logs'],
+  voice: [pgVoice, 'voice'],
   automations: [pgAuto, 'automations'],
   backups: [pgBackups, 'backups'],
   settings: [pgSettings, 'settings'],

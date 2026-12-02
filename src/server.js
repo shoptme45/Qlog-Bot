@@ -9,6 +9,7 @@ const { checkServerAccess, getAccessibleGuilds, getAdminRoleIds, setAdminRoleIds
 const L = require('./logger');
 const M = require('./maintenance');
 const SB = require('./serverBackup');
+const V = require('./voice');
 const { dec, decBuf, csv, clip } = require('./util');
 
 const { CATEGORIES } = L;
@@ -230,6 +231,7 @@ function createApp(client) {
       limits: config.limits,
       guild: {
         channels: [...g.channels.cache.filter((c) => c.isTextBased() && !c.isThread()).values()].sort((a, b) => a.rawPosition - b.rawPosition || 0).map((c) => ({ id: c.id, name: c.name })),
+        voiceChannels: [...g.channels.cache.filter((c) => c.isVoiceBased?.()).values()].sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0)).map((c) => ({ id: c.id, name: c.name })),
         roles: [...g.roles.cache.filter((r) => r.id !== g.id && !r.managed).values()].sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: r.name })),
       },
     });
@@ -477,6 +479,62 @@ function createApp(client) {
     res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });
   }));
 
+  // ----- voice keep-alive & auto-reconnect -----
+  const validVoiceChannel = (g, id) => { const c = g.channels.cache.get(id); return !!c && !!c.isVoiceBased?.(); };
+  const voicePayload = (g) => {
+    const st = V.getVoiceStatus(g, g.id);
+    return {
+      config: st.config,
+      state: { ...st.state, lastDisconnectReason: humanize(g, st.state.lastDisconnectReason) },
+      voiceChannels: [...g.channels.cache.filter((c) => c.isVoiceBased?.()).values()]
+        .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
+        .map((c) => ({ id: c.id, name: c.name })),
+    };
+  };
+
+  api.get('/voice', (req, res) => res.json(voicePayload(req.g)));
+  api.put('/voice/settings', (req, res) => {
+    const g = req.g, b = req.body || {};
+    const patch = {};
+    if ('channelId' in b) {
+      if (b.channelId && !validVoiceChannel(g, b.channelId)) return bad(res, 'That voice channel is not available');
+      patch.channelId = b.channelId || null;
+    }
+    if ('silentFrames' in b) patch.silentFrames = !!b.silentFrames;
+    if ('autoReconnect' in b) patch.autoReconnect = !!b.autoReconnect;
+    if ('intervalSec' in b) {
+      const sec = Number(b.intervalSec);
+      if (!Number.isFinite(sec) || sec < V.MIN_INTERVAL_SEC || sec > V.MAX_INTERVAL_SEC) {
+        return bad(res, `Interval must be between ${V.MIN_INTERVAL_SEC} and ${V.MAX_INTERVAL_SEC} seconds`);
+      }
+      patch.intervalSec = sec;
+    }
+    if ('selfDeaf' in b) patch.selfDeaf = !!b.selfDeaf;
+    if ('selfMute' in b) patch.selfMute = !!b.selfMute;
+    V.setVoiceConfig(g.id, patch, g);
+    res.json(voicePayload(g));
+  });
+  api.post('/voice/join', ah(async (req, res) => {
+    const g = req.g, b = req.body || {};
+    const cfg = V.getVoiceConfig(g.id);
+    const channelId = b.channelId || cfg.channelId;
+    if (!channelId || !validVoiceChannel(g, channelId)) return bad(res, 'Pick an available voice channel first');
+    await V.joinChannel(g, channelId);
+    res.json(voicePayload(g));
+  }));
+  api.post('/voice/leave', (req, res) => {
+    V.leaveChannel(req.g.id, req.g);
+    res.json(voicePayload(req.g));
+  });
+  api.post('/voice/silent-frame', (req, res) => {
+    try {
+      const sent = V.sendSilentOpusFrame(req.g.id, req.g);
+      res.json({ ...sent, ...voicePayload(req.g) });
+    } catch (e) {
+      return bad(res, e.message);
+    }
+  });
+
   // ----- storage & DB backups -----
   api.get('/storage', (req, res) => {
     const c = (sql) => db.prepare(sql).get(req.g.id).c;
@@ -493,9 +551,15 @@ function createApp(client) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write('retry: 3000\n\n');
     const send = (e) => { if (e.guildId === guildId) res.write(`data: ${JSON.stringify({ ...e, title: humanize(req.g, e.title), summary: humanize(req.g, e.summary) })}\n\n`); };
+    const sendVoice = (e) => {
+      if (e.guildId === guildId) {
+        res.write(`event: voice\ndata: ${JSON.stringify({ ...e, state: { ...e.state, lastDisconnectReason: humanize(req.g, e.state?.lastDisconnectReason) } })}\n\n`);
+      }
+    };
     L.bus.on('log', send);
+    V.bus.on('voice', sendVoice);
     const hb = setInterval(() => res.write(': hb\n\n'), 25000);
-    req.on('close', () => { L.bus.off('log', send); clearInterval(hb); });
+    req.on('close', () => { L.bus.off('log', send); V.bus.off('voice', sendVoice); clearInterval(hb); });
   });
 
   app.use('/api', api);

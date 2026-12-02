@@ -25,7 +25,14 @@ CREATE TABLE IF NOT EXISTS guilds(
   auto_backup_enabled INTEGER DEFAULT 1,
   auto_backup_hours INTEGER DEFAULT 24,
   auto_backup_keep INTEGER DEFAULT 7,
-  last_server_backup INTEGER DEFAULT 0
+  last_server_backup INTEGER DEFAULT 0,
+  voice_channel_id TEXT,
+  voice_silent_frames INTEGER DEFAULT 1,
+  voice_auto_reconnect INTEGER DEFAULT 1,
+  voice_interval_sec INTEGER DEFAULT 20,
+  voice_self_deaf INTEGER DEFAULT 1,
+  voice_self_mute INTEGER DEFAULT 0,
+  voice_active INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS channels(guild_id TEXT, category TEXT, channel_id TEXT, format TEXT, enabled INTEGER DEFAULT 1, PRIMARY KEY(guild_id, category));
 CREATE TABLE IF NOT EXISTS ignores(guild_id TEXT, type TEXT, target_id TEXT, PRIMARY KEY(guild_id, type, target_id));
@@ -67,6 +74,13 @@ addCol('guilds', 'auto_backup_enabled', 'INTEGER DEFAULT 1');
 addCol('guilds', 'auto_backup_hours', 'INTEGER DEFAULT 24');
 addCol('guilds', 'auto_backup_keep', 'INTEGER DEFAULT 7');
 addCol('guilds', 'last_server_backup', 'INTEGER DEFAULT 0');
+addCol('guilds', 'voice_channel_id', 'TEXT');
+addCol('guilds', 'voice_silent_frames', 'INTEGER DEFAULT 1');
+addCol('guilds', 'voice_auto_reconnect', 'INTEGER DEFAULT 1');
+addCol('guilds', 'voice_interval_sec', 'INTEGER DEFAULT 20');
+addCol('guilds', 'voice_self_deaf', 'INTEGER DEFAULT 1');
+addCol('guilds', 'voice_self_mute', 'INTEGER DEFAULT 0');
+addCol('guilds', 'voice_active', 'INTEGER DEFAULT 0');
 addCol('channels', 'format', 'TEXT');
 addCol('channels', 'enabled', 'INTEGER DEFAULT 1');
 addCol('logs', 'status', "TEXT DEFAULT 'delivered'");
