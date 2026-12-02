@@ -9,7 +9,6 @@ const { checkServerAccess, getAccessibleGuilds, getAdminRoleIds, setAdminRoleIds
 const L = require('./logger');
 const M = require('./maintenance');
 const SB = require('./serverBackup');
-const GD = require('./gdriveBackup');
 const { dec, decBuf, csv, clip } = require('./util');
 
 const { CATEGORIES } = L;
@@ -427,20 +426,13 @@ function createApp(client) {
 
   // ----- full-server backups (manual & auto, strictly per server ID) -----
   api.get('/server-backups', (req, res) => {
-    res.json({ backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id), gdrive: GD.statusInfo() });
+    res.json({ backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   });
-  api.post('/server-backups/gdrive-test', ah(async (req, res) => {
-    res.json({ ok: true, ...(await GD.testConnection()) });
-  }));
-  api.post('/server-backups/:id/sync-gdrive', ah(async (req, res) => {
-    const gd = await SB.syncBackupToGDrive(req.g.id, req.params.id);
-    res.json({ ok: true, gdrive: gd, backups: SB.listServerBackups(req.g.id) });
-  }));
   api.post('/server-backups', ah(async (req, res) => {
     const messagesPerChannel = req.body?.messagesPerChannel !== undefined ? Number(req.body.messagesPerChannel) : 50;
     const backup = await SB.createServerBackup(req.g, { type: 'manual', label: req.body?.label || null, createdBy: req.session.user.id, messagesPerChannel });
     await M.backupNow().catch(() => {});
-    res.json({ backup, backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id), gdrive: GD.statusInfo() });
+    res.json({ backup, backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   }));
   api.put('/server-backups/auto', (req, res) => {
     const auto = SB.setAutoConfig(req.g.id, {
