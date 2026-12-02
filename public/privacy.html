@@ -55,7 +55,6 @@
     <h2>2. Encryption &amp; Per-Server Isolation</h2>
     <ul>
       <li><strong>Encryption at Rest:</strong> Logged messages, recovered attachments, and local backup snapshots are encrypted on disk using <strong>AES-256-GCM</strong>.</li>
-      <li><strong>Optional Off-Site Google Drive Backups:</strong> If configured by the bot operator, server backups are double-encrypted (<strong>AES-256-GCM</strong> + <strong>ChaCha20-Poly1305</strong> cryptographically bound to the server's Discord ID) and stored inside an isolated per-server folder in the operator's Google Drive.</li>
       <li><strong>Strict Access Control:</strong> Users can only view servers they belong to. Modifying settings, downloading backups, or restoring snapshots is restricted to the Server Owner or the server's configured Admin Role. Backups belonging to one server cannot be viewed, decrypted, or restored from another server.</li>
     </ul>
 
@@ -65,12 +64,12 @@
     <h2>4. Data Retention &amp; Deletion</h2>
     <ul>
       <li>Cached message records and attachments are automatically pruned according to Qlog's retention schedule.</li>
-      <li>Server owners and configured admins can delete individual server backups at any time from the Dashboard, which removes both the local encrypted snapshot and any synced off-site copy.</li>
+      <li>Server owners and configured admins can delete individual server backups at any time from the Dashboard, which removes the local encrypted snapshot.</li>
       <li>To request full removal of all stored data for a server, remove Qlog from the server and contact the server owner or bot operator.</li>
     </ul>
 
     <h2>5. Third-Party Services</h2>
-    <p>Qlog interacts with the <strong>Discord API</strong> for bot operations and OAuth2 login, and optionally with the <strong>Google Drive API</strong> solely to store and retrieve the operator's encrypted backup files.</p>
+    <p>Qlog interacts with the <strong>Discord API</strong> for bot operations and OAuth2 login.</p>
 
     <h2>6. Changes to This Policy</h2>
     <p>This Privacy Policy may be updated as Qlog evolves. Continued use of the Bot or Dashboard after updates constitutes acceptance of the revised policy.</p>

@@ -4,12 +4,15 @@
   "description": "Qlog — Multi-server Discord logging & backup bot with per-server isolation and role-based access control",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test",
+    "check": "node -e \"for (const f of ['src/access.js','src/commands.js','src/config.js','src/db.js','src/events.js','src/index.js','src/logger.js','src/maintenance.js','src/server.js','src/serverBackup.js','src/util.js','src/voice.js','public/app.js','public/theme.js','test/voice.test.js']) { require('child_process').execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' }); }\""
   },
   "engines": {
     "node": ">=22.5"
   },
   "dependencies": {
+    "@discordjs/voice": "^0.19.2",
     "discord.js": "^14.16.3",
     "dotenv": "^16.4.5",
     "express": "^4.22.3"
