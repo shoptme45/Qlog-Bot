@@ -34,6 +34,11 @@ client.once(Events.ClientReady, async () => {
       continue;
     }
     await initGuild(g);
+    // Older versions registered commands per server; they show up as duplicates beside the global ones.
+    const stale = await g.commands.fetch().catch(() => null);
+    if (stale?.size) {
+      await g.commands.set([]).then(() => console.log(`Removed ${stale.size} stale server-specific command(s) in ${g.name}`)).catch(() => {});
+    }
     active.push(g);
   }
   if (!active.length) {

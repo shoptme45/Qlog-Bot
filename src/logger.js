@@ -34,12 +34,14 @@ function isIgnored(guild, { channelId, userId, content }) {
     (r.type === 'content' && text && text.includes(r.target_id.toLowerCase())));
 }
 
+const sanitizeMdLinks = (s) => String(s ?? '').replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, '[$1](<$2>)');
+
 function build(o, fmt, files = []) {
   const allowedMentions = { parse: [] };
   const fields = o.fields || [];
   if (fmt === 'compact') {
-    const f = fields.map((x) => `${x.name}: ${x.value}`).join(' • ');
-    return { content: clip(`**${o.title}**${o.description ? ' — ' + o.description : ''}${f ? '\n' + f : ''}`, 1950), files, allowedMentions };
+    const f = fields.map((x) => `${x.name}: ${sanitizeMdLinks(x.value)}`).join(' • ');
+    return { content: clip(`**${o.title}**${o.description ? ' — ' + sanitizeMdLinks(o.description) : ''}${f ? '\n' + f : ''}`, 1950), files, allowedMentions };
   }
   if (fmt === 'json') {
     const j = {
@@ -51,9 +53,9 @@ function build(o, fmt, files = []) {
   }
   if (fmt === 'qlog' || fmt === 'quark') {
     const lines = [];
-    if (o.description) lines.push(String(o.description), '');
+    if (o.description) lines.push(sanitizeMdLinks(o.description), '');
     for (const f of fields.slice(0, 20)) {
-      const val = f.value != null && String(f.value) !== '' ? String(f.value) : '—';
+      const val = f.value != null && String(f.value) !== '' ? sanitizeMdLinks(f.value) : '—';
       lines.push(`**${f.name}:** ${val}`);
     }
     if (o.jumpUrl) lines.push(`[**Jump to context**](${o.jumpUrl})`);
@@ -81,11 +83,11 @@ function build(o, fmt, files = []) {
     return payload;
   }
   const e = new EmbedBuilder().setTitle(clip(o.title, 256)).setColor(o.color ?? COLORS[o.category]).setTimestamp();
-  if (o.description) e.setDescription(clip(o.description, 4000));
+  if (o.description) e.setDescription(clip(sanitizeMdLinks(o.description), 4000));
   if (fields.length) {
     e.addFields(fields.slice(0, 25).map((f) => ({
       name: clip(f.name, 256),
-      value: clip(f.value != null && String(f.value) !== '' ? String(f.value) : '—', 1024),
+      value: clip(f.value != null && String(f.value) !== '' ? sanitizeMdLinks(f.value) : '—', 1024),
       inline: f.inline ?? false,
     })));
   }
@@ -108,11 +110,19 @@ async function sendWithRetry(ch, payload) {
   throw last;
 }
 
+const autoRate = new Map(); // guildId -> { start, count }
 async function runAutomations(guild, o, text, sent) {
+  const now = Date.now();
+  let rl = autoRate.get(guild.id);
+  if (!rl || now - rl.start > 10_000) { rl = { start: now, count: 0 }; autoRate.set(guild.id, rl); }
+  if (rl.count >= 30) return;
+
   const rows = db.prepare('SELECT * FROM automations WHERE guild_id=? ORDER BY id').all(guild.id).slice(0, config.limits.maxAutomations);
   for (const r of rows) {
+    if (rl.count >= 30) break;
     if (r.event !== '*' && r.event !== o.event) continue;
     if (r.contains && !text.toLowerCase().includes(r.contains.toLowerCase())) continue;
+    rl.count++;
     try {
       if (r.action === 'alert') {
         const ch = guild.channels.cache.get(r.arg);
@@ -121,7 +131,7 @@ async function runAutomations(guild, o, text, sent) {
         await sent?.react('🚩');
       } else if (r.action === 'timeout' && o.userId) {
         const m = await guild.members.fetch(o.userId).catch(() => null);
-        if (m?.moderatable) await m.timeout(Number(r.arg || 10) * 60e3, `Automation: ${r.name}`);
+        if (m?.moderatable && !m.user?.bot) await m.timeout(Number(r.arg || 10) * 60e3, `Automation: ${r.name}`);
       }
     } catch (e) { console.error(`automation ${r.name} failed:`, e.message); }
   }

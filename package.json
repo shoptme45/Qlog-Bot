@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test",
-    "check": "node -e \"for (const f of ['src/access.js','src/commands.js','src/config.js','src/db.js','src/events.js','src/index.js','src/logger.js','src/maintenance.js','src/server.js','src/serverBackup.js','src/util.js','src/voice.js','public/app.js','public/theme.js','test/voice.test.js']) { require('child_process').execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' }); }\""
+    "check": "node -e \"for (const f of ['src/access.js','src/commands.js','src/config.js','src/db.js','src/events.js','src/index.js','src/logger.js','src/maintenance.js','src/server.js','src/serverBackup.js','src/util.js','src/voice.js','start.js','scripts/gen-backup-keys.js','public/app.js','public/theme.js','test/voice.test.js','test/security.test.js']) { require('child_process').execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' }); }\""
   },
   "engines": {
     "node": ">=22.5"
