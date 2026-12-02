@@ -4,6 +4,7 @@ const { ChannelType, OverwriteType, PermissionFlagsBits, AttachmentBuilder } = r
 const db = require('./db');
 const { isAllowedGuild } = require('./access');
 const { encBuf, decBuf, sleep } = require('./util');
+const GD = require('./gdriveBackup');
 
 const BACKUP_ROOT = path.join('data', 'server-backups');
 const MAX_SINGLE_FILE = 8 * 1024 * 1024;    // 8 MB per attachment/image
@@ -298,33 +299,55 @@ async function createServerBackup(guild, { type = 'manual', label = null, create
     'INSERT INTO server_backups(guild_id,type,label,created_at,created_by,role_count,category_count,channel_count,emoji_count,message_count,media_count,media_dir,file_path,size_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
   ).run(guild.id, type, cleanLabel, ts, createdBy, roleCount, snap.categories.length, snap.channels.length, snap.emojis.length, msgCount, mediaCount, hasMedia ? mediaDir : null, filePath, totalSize).lastInsertRowid);
 
+  if (GD.isConfigured()) {
+    try {
+      const gd = await GD.uploadBackupToGDrive(guild.id, id, filePath, hasMedia ? mediaDir : null);
+      if (gd) db.prepare('UPDATE server_backups SET gdrive_file_id=?, gdrive_synced_at=? WHERE guild_id=? AND id=?').run(gd.fileId, gd.syncedAt, guild.id, id);
+    } catch (e) {
+      console.error(`Google Drive backup sync failed for #${id}:`, e.message);
+    }
+  }
+
   if (type === 'auto') {
     db.prepare('UPDATE guilds SET last_server_backup=? WHERE guild_id=?').run(ts, guild.id);
   }
   const cfg = getAutoConfig(guild.id);
   pruneBackups(guild.id, Math.max(cfg.keep, 1));
 
-  return db.prepare('SELECT id, guild_id, type, label, created_at, created_by, role_count, category_count, channel_count, emoji_count, message_count, media_count, size_bytes FROM server_backups WHERE guild_id=? AND id=?').get(guild.id, id);
+  return db.prepare('SELECT id, guild_id, type, label, created_at, created_by, role_count, category_count, channel_count, emoji_count, message_count, media_count, size_bytes, gdrive_file_id, gdrive_synced_at FROM server_backups WHERE guild_id=? AND id=?').get(guild.id, id);
 }
 
 function listServerBackups(guildId) {
   return db.prepare(
-    'SELECT id, guild_id, type, label, created_at, created_by, role_count, category_count, channel_count, emoji_count, message_count, media_count, size_bytes FROM server_backups WHERE guild_id=? ORDER BY created_at DESC',
+    'SELECT id, guild_id, type, label, created_at, created_by, role_count, category_count, channel_count, emoji_count, message_count, media_count, size_bytes, gdrive_file_id, gdrive_synced_at FROM server_backups WHERE guild_id=? ORDER BY created_at DESC',
   ).all(guildId);
 }
 
 function readServerBackup(guildId, backupId) {
   const row = db.prepare('SELECT * FROM server_backups WHERE guild_id=? AND id=?').get(guildId, Number(backupId));
   if (!row || !fs.existsSync(row.file_path)) return null;
-  const json = decBuf(fs.readFileSync(row.file_path)).toString('utf8');
-  return { meta: row, data: JSON.parse(json) };
+  const data = JSON.parse(decBuf(fs.readFileSync(row.file_path)).toString('utf8'));
+  if (data?.server?.id && String(data.server.id) !== String(guildId)) return null;
+  return { meta: row, data };
+}
+
+async function syncBackupToGDrive(guildId, backupId) {
+  if (!GD.isConfigured()) throw new Error('Google Drive backup is not configured in .env');
+  const row = db.prepare('SELECT * FROM server_backups WHERE guild_id=? AND id=?').get(guildId, Number(backupId));
+  if (!row) throw new Error('Backup not found for this server');
+  const gd = await GD.uploadBackupToGDrive(guildId, row.id, row.file_path, row.media_dir);
+  db.prepare('UPDATE server_backups SET gdrive_file_id=?, gdrive_synced_at=? WHERE guild_id=? AND id=?').run(gd.fileId, gd.syncedAt, guildId, row.id);
+  return gd;
 }
 
 function deleteServerBackup(guildId, backupId) {
-  const row = db.prepare('SELECT file_path, media_dir FROM server_backups WHERE guild_id=? AND id=?').get(guildId, Number(backupId));
+  const row = db.prepare('SELECT file_path, media_dir, gdrive_file_id FROM server_backups WHERE guild_id=? AND id=?').get(guildId, Number(backupId));
   if (!row) return false;
   fs.rmSync(row.file_path, { force: true });
   if (row.media_dir) fs.rmSync(row.media_dir, { recursive: true, force: true });
+  if (row.gdrive_file_id && GD.isConfigured()) {
+    GD.deleteFile(guildId, row.gdrive_file_id).catch(() => {});
+  }
   db.prepare('DELETE FROM server_backups WHERE guild_id=? AND id=?').run(guildId, Number(backupId));
   return true;
 }
@@ -395,6 +418,9 @@ async function replayChannelMessages(ch, messages, mediaDir, stats) {
 
 async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBackup = true, restoreMessages = true, restoreEmojis = true, mediaDir = null, actorId = null } = {}) {
   if (!snap || typeof snap !== 'object' || !snap.server) throw new Error('Invalid backup snapshot');
+  if (snap.server.id && String(snap.server.id) !== String(guild.id)) {
+    throw new Error('Access denied: this backup belongs to a different server');
+  }
 
   let safetyBackupId = null;
   if (safetyBackup) {
@@ -630,8 +656,13 @@ async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBacku
 
 async function restoreServerBackup(guild, backupId, opts = {}) {
   const loaded = readServerBackup(guild.id, backupId);
-  if (!loaded) throw new Error('Backup not found for this server');
-  return restoreSnapshot(guild, loaded.data, { ...opts, mediaDir: loaded.meta.media_dir || null });
+  if (loaded) return restoreSnapshot(guild, loaded.data, { ...opts, mediaDir: loaded.meta.media_dir || null });
+  const row = db.prepare('SELECT gdrive_file_id FROM server_backups WHERE guild_id=? AND id=?').get(guild.id, Number(backupId));
+  if (row?.gdrive_file_id && GD.isConfigured()) {
+    const snap = await GD.downloadBackupFromGDrive(guild.id, row.gdrive_file_id);
+    return restoreSnapshot(guild, snap, { ...opts, mediaDir: null });
+  }
+  throw new Error('Backup not found for this server');
 }
 
 async function runDueAutoBackups(client) {
@@ -666,6 +697,7 @@ module.exports = {
   createServerBackup,
   listServerBackups,
   readServerBackup,
+  syncBackupToGDrive,
   deleteServerBackup,
   restoreSnapshot,
   restoreServerBackup,

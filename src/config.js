@@ -26,4 +26,11 @@ module.exports = {
     searchDays: 365,
     maxAutomations: 50,
   },
+  gdriveBackup: {
+    clientId: (process.env.GDRIVE_CLIENT_ID || '').trim() || null,
+    clientSecret: (process.env.GDRIVE_CLIENT_SECRET || '').trim() || null,
+    refreshToken: (process.env.GDRIVE_REFRESH_TOKEN || '').trim() || null,
+    folderId: (process.env.GDRIVE_FOLDER_ID || '').trim() || null,
+    key: (process.env.GDRIVE_BACKUP_KEY || '').trim() || null,
+  },
 };

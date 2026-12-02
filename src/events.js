@@ -6,7 +6,6 @@ const config = require('./config');
 const { isAllowedGuild } = require('./access');
 const { log, isIgnored } = require('./logger');
 const { enc, dec, encBuf, decBuf, sleep } = require('./util');
-const voice = require('./voice');
 
 const ATT_DIR = path.join('data', 'attachments');
 const voiceJoins = new Map();
@@ -148,7 +147,6 @@ function register(client, { onGuildJoin } = {}) {
 
   client.on(Events.GuildDelete, (g) => {
     inviteCache.delete(g.id);
-    voice.cleanupGuild(g.id);
     const prefix = `${g.id}:`;
     for (const k of voiceJoins.keys()) if (k.startsWith(prefix)) voiceJoins.delete(k);
   });
@@ -357,14 +355,10 @@ function register(client, { onGuildJoin } = {}) {
 
   // ----- voice -----
   client.on(Events.VoiceStateUpdate, async (o, n) => {
-    const g = n.guild || o.guild;
+    const g = n.guild;
     if (!ours(g)) return;
-    const id = n.id || o.id;
+    const id = n.id;
     const key = `${g.id}:${id}`;
-    if (client.user?.id && id === client.user.id) {
-      voiceJoins.delete(key);
-      return;
-    }
     const memberLabel = nameOf(g, id, n.member || o.member);
     const base = { category: 'voice', userId: id };
     if (!o.channelId && n.channelId) {
