@@ -596,7 +596,7 @@ describe('Dashboard Voice API Routes & Legal Pages', () => {
       assert.equal(termsRes.status, 200);
       assert.match(termsRes.raw, /Terms of Service/);
 
-      // View-only member (ManageGuild without owner/admin role) can GET /api/voice but is blocked from mutating
+      // Strict tenant isolation: ManageGuild without owner/admin role is blocked from both viewing and mutating
       const viewerId = '555555555555555555';
       guild.members.cache.set(viewerId, {
         id: viewerId,
@@ -634,7 +634,7 @@ describe('Dashboard Voice API Routes & Legal Pages', () => {
         if (data) req.write(data);
         req.end();
       });
-      assert.equal((await viewerReq('GET', '/api/voice')).status, 200);
+      assert.equal((await viewerReq('GET', '/api/voice')).status, 403);
       assert.equal((await viewerReq('PUT', '/api/voice/settings', { silentFrames: false })).status, 403);
       assert.equal((await viewerReq('POST', '/api/voice/silent-frame', {})).status, 403);
     } finally {
