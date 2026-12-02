@@ -55,6 +55,45 @@ function goToServerSelect() {
   location.hash = '#/servers';
 }
 
+async function logoutNow() {
+  try { await fetch('/auth/logout', { method: 'POST', headers: { 'X-Dash': '1' } }); } catch {}
+  S.me = null; S.cfg = null; S.guildId = '';
+  localStorage.removeItem('guildId');
+  showLogin();
+}
+
+function promptPrivateKey(actionLabel) {
+  return new Promise((resolve) => {
+    const dlg = h('dialog', { class: 'key-dlg', 'aria-labelledby': 'seal-dlg-title' });
+    const keyIn = h('input', {
+      class: 'inp',
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: 'Paste your offline backup private key…',
+      autofocus: true,
+      style: 'width:100%',
+    });
+    const cancelBtn = h('button', { type: 'submit', value: 'cancel', class: 'btn g' }, 'Cancel');
+    const unlockBtn = h('button', { type: 'submit', value: 'unlock', class: 'btn' }, actionLabel);
+    const form = h('form', { method: 'dialog', class: 'stack' },
+      h('h1', { id: 'seal-dlg-title' }, 'Unlock zero-knowledge backup'),
+      h('p', { class: 'mut', style: 'margin:0' }, 'This backup is sealed with your public key. Paste your offline private key to decrypt it for this action only (never stored on the server).'),
+      keyIn,
+      h('div', { class: 'row wrap', style: 'justify-content:flex-end' }, cancelBtn, unlockBtn));
+    dlg.append(form);
+    dlg.addEventListener('close', () => {
+      const rv = dlg.returnValue;
+      dlg.returnValue = '';
+      const val = rv === 'unlock' ? keyIn.value.trim() : '';
+      keyIn.value = '';
+      dlg.remove();
+      resolve(val || null);
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
 function showLogin() {
   root.replaceChildren(h('div', { class: 'login' }, h('div', { class: 'card login-card' },
     h('img', { class: 'login-banner', src: '/assets/banner.png', alt: 'Qlog — Private logging for your server' }),
@@ -104,7 +143,7 @@ async function pgLanding() {
       h('div', { class: 'row wrap' },
         data.user ? pill(data.user.name) : null,
         data.inviteUrl ? h('a', { class: 'btn sm', href: data.inviteUrl, target: '_blank', rel: 'noopener' }, '+ Add to server') : null,
-        h('a', { class: 'btn g sm', href: '/auth/logout' }, 'Sign out'))),
+        h('button', { type: 'button', class: 'btn g sm', onclick: logoutNow }, 'Sign out'))),
     h('main', { class: 'main' },
       h('div', { class: 'land-banner-wrap' },
         h('img', { class: 'land-banner', src: '/assets/banner.png', alt: 'Qlog — Private logging for your server' })),
@@ -199,7 +238,7 @@ async function pgOverview(main) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('width', '220'); svg.setAttribute('height', '64'); svg.setAttribute('viewBox', '0 0 220 64'); svg.setAttribute('aria-hidden', 'true');
   const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  for (const [k, v] of Object.entries({ fill: 'none', stroke: '#fff', 'stroke-width': '2.5', 'stroke-linejoin': 'round', points: pts })) pl.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ fill: 'none', stroke: '#fff', 'stroke-width': '2.5', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', pathLength: '1', points: pts })) pl.setAttribute(k, v);
   svg.append(pl);
   const count = h('div', { class: 'big' }, o.eventsToday.toLocaleString());
   const list = h('div', {});
@@ -250,14 +289,21 @@ async function pgBackups(main) {
   let activeRestoreId = null;
 
   const drawStorage = () => {
-    storageBody.replaceChildren(kv([
+    const rows = [
       ['Messages stored', st.messages.toLocaleString()],
       ['Log entries', st.logs.toLocaleString()],
-      ['Saved files (this server)', bytes(st.filesBytes)],
-      ['Database', bytes(st.dbBytes)],
-      ['Last DB backup', st.lastBackup ? ago(st.lastBackup) : 'Never'],
-      ['DB backups kept', `${st.backups.length} (newest 7)`],
-    ]));
+      ['Saved files (this server)', `${bytes(st.filesBytes)}${st.quotas ? ` / ${bytes(st.quotas.maxGuildAttachmentBytes)}` : ''}`],
+      ['Server backups (this server)', `${bytes(st.backupsBytes || 0)}${st.quotas ? ` / ${bytes(st.quotas.maxGuildBackupBytes)}` : ''}`],
+      ['Zero-knowledge sealing', (data.sealingActive || st.sealingActive) ? 'Active (host cannot decrypt)' : 'Standard ENCRYPTION_KEY'],
+    ];
+    if (st.isOperator) {
+      rows.push(
+        ['Host Database', bytes(st.dbBytes || 0)],
+        ['Last DB backup', st.lastBackup ? ago(st.lastBackup) : 'Never'],
+        ['DB backups kept', `${(st.backups || []).length} (newest 7)`],
+      );
+    }
+    storageBody.replaceChildren(kv(rows));
   };
 
   const drawAuto = () => {
@@ -308,9 +354,14 @@ async function pgBackups(main) {
         goBtn.textContent = 'Restoring…';
         act(async () => {
           try {
+            let privateKey = null;
+            if (target.sealed) {
+              privateKey = await promptPrivateKey('Unlock & restore');
+              if (!privateKey) return;
+            }
             const r = target.snapshot
               ? await api('/server-backups/restore-json', { method: 'POST', body: { snapshot: target.snapshot, clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } })
-              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } });
+              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis, ...(privateKey ? { privateKey } : {}) } });
             if (r.backups) data.backups = r.backups;
             st = await api('/storage');
             activeRestoreId = null;
@@ -349,7 +400,7 @@ async function pgBackups(main) {
     try {
       const snap = JSON.parse(await file.text());
       if (!snap?.server) return toast('Invalid backup JSON file', 'err');
-      if (snap.server.id && String(snap.server.id) !== String(S.me.guild.id)) return toast('Access denied: this backup belongs to a different server', 'err');
+      if (!snap?.server?.id || String(snap.server.id) !== String(S.me.guild.id)) return toast('Access denied: missing or mismatched server ID in backup JSON', 'err');
       openRestorePanel({
         title: `uploaded file (${file.name})`,
         shortTitle: file.name,
@@ -359,21 +410,50 @@ async function pgBackups(main) {
     } catch { toast('Could not parse JSON file', 'err'); }
   };
 
+  const downloadBackup = async (b) => {
+    let privateKey = null;
+    if (b.sealed) {
+      privateKey = await promptPrivateKey('Unlock & download');
+      if (!privateKey) return;
+    }
+    await act(async () => {
+      const r = await fetch(`/api/server-backups/${b.id}/download`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Dash': '1', 'X-Guild-Id': S.guildId },
+        body: JSON.stringify(privateKey ? { privateKey } : {}),
+      });
+      if (r.status === 401) { showLogin(); return; }
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || r.statusText);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `server-backup-${S.me.guild.id}-${b.id}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  };
+
   const drawList = () => {
     const rows = data.backups || [];
     listEl.replaceChildren(...(rows.length ? rows.map((b) => h('div', { class: 'li' },
       h('span', {},
         pill(b.type === 'auto' ? 'Auto' : 'Manual', b.type === 'auto' ? 'pro' : 'ok'), ' ',
+        b.sealed ? [pill('Sealed', 'pro'), ' '] : null,
         h('b', {}, `#${b.id}`), b.label ? ` · ${b.label}` : '',
         h('span', { class: 'mut' }, ` · ${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis, ${b.message_count || 0} msgs, ${b.media_count || 0} images/files · ${bytes(b.size_bytes)} · ${ago(b.created_at)}`)),
       h('div', { class: 'row' },
         editable ? h('button', { class: 'btn sm', onclick: () => openRestorePanel({
           id: b.id,
+          sealed: !!b.sealed,
           title: `Backup #${b.id}${b.label ? ` (${b.label})` : ''}`,
           shortTitle: `#${b.id}`,
           summary: `#${b.id}${b.label ? ` · ${b.label}` : ''} (${b.role_count} roles, ${b.channel_count} channels)`,
         }) }, activeRestoreId === b.id ? 'Selected' : 'Restore') : null,
-        editable ? h('a', { class: 'btn g sm', href: guildUrl(`/api/server-backups/${b.id}/download`) }, 'JSON') : null,
+        editable ? h('button', { type: 'button', class: 'btn g sm', onclick: () => downloadBackup(b) }, 'JSON') : null,
         editable ? h('button', { class: 'btn g sm', onclick: () => act(async () => {
           data = { ...data, backups: (await api(`/server-backups/${b.id}`, { method: 'DELETE' })).backups };
           if (activeRestoreId === b.id) { activeRestoreId = null; restoreSlot.replaceChildren(); }
@@ -921,7 +1001,7 @@ async function pgSettings(main) {
   mount(main, head('Settings', 'Appearance, access control, your account and server details.'),
     h('div', { class: 'grid2' },
       h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Appearance'), h('p', { class: 'mut' }, 'Choose light, dark, or follow your device.'), h('div', { class: 'seg' }, Object.values(btns))),
-      h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Account'), kv([['Signed in as', me.user.name], ['Access', roleLabel(me.access.role)], ['Can edit settings', canEdit() ? 'Yes' : 'No (view only)']]), h('a', { class: 'btn g', href: '/auth/logout' }, 'Sign out')),
+      h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Account'), kv([['Signed in as', me.user.name], ['Access', roleLabel(me.access.role)], ['Can edit settings', canEdit() ? 'Yes' : 'No (view only)']]), h('button', { type: 'button', class: 'btn g', onclick: logoutNow }, 'Sign out')),
       h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Admin role'),
         h('p', { class: 'mut' }, 'Only the server owner or members with this specific role can edit settings for this server.'),
         isOwner()
@@ -934,8 +1014,10 @@ async function pgSettings(main) {
 
 // ---------- theme + router ----------
 function applyTheme() {
-  const p = localStorage.getItem('theme') || 'auto';
-  document.documentElement.dataset.theme = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  const p = localStorage.getItem('theme') || 'auto', r = document.documentElement;
+  const next = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  if (r.dataset.theme && r.dataset.theme !== next) { r.classList.add('theme-fade'); setTimeout(() => r.classList.remove('theme-fade'), 450); }
+  r.dataset.theme = next;
 }
 if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -960,11 +1042,14 @@ const ROUTE_TITLES = {
   backups: 'Backups',
   settings: 'Settings',
 };
+let lastRouteKey = null;
 async function route() {
   if (live) { live.close(); live = null; }
   clearTimeout(srAnnounceTimer);
   srAnnouncer.textContent = '';
   const key = location.hash.replace(/^#\/?/, '');
+  document.documentElement.toggleAttribute('data-enter', key !== lastRouteKey);
+  lastRouteKey = key;
   if (!key || key === 'servers') {
     document.title = 'Select Server | Qlog Dashboard';
     try { await pgLanding(); }

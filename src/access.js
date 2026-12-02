@@ -4,10 +4,21 @@ const config = require('./config');
 
 const SNOWFLAKE_RE = /^\d{15,20}$/;
 const MEMBER_TTL_MS = 30_000;
+const MAX_MEMBER_STAMP = 5000;
 const memberStamp = new Map(); // `${guildId}:${userId}` -> timestamp
 
 function isValidSnowflake(id) {
   return typeof id === 'string' && SNOWFLAKE_RE.test(id);
+}
+
+function isAllowedUser(userId) {
+  if (!isValidSnowflake(userId)) return false;
+  if (!config.allowedUserIds.length) return true;
+  return config.allowedUserIds.includes(userId);
+}
+
+function isOperator(userId) {
+  return isValidSnowflake(userId) && config.operatorUserIds.includes(userId);
 }
 
 function isAllowedGuild(guildId) {
@@ -42,20 +53,37 @@ async function resolveMember(guild, userId, fresh = false) {
   const last = memberStamp.get(key) || 0;
   if (!fresh && cached && Date.now() - last < MEMBER_TTL_MS) return cached;
   const fetched = await guild.members.fetch({ user: userId, force: fresh }).catch(() => null);
-  if (fetched) memberStamp.set(key, Date.now());
-  else memberStamp.delete(key);
+  if (fetched) {
+    if (memberStamp.size >= MAX_MEMBER_STAMP) {
+      const cutoff = Date.now() - MEMBER_TTL_MS;
+      for (const [k, ts] of memberStamp) {
+        if (ts < cutoff) memberStamp.delete(k);
+        if (memberStamp.size < MAX_MEMBER_STAMP) break;
+      }
+      while (memberStamp.size >= MAX_MEMBER_STAMP) {
+        memberStamp.delete(memberStamp.keys().next().value);
+      }
+    }
+    memberStamp.set(key, Date.now());
+  } else {
+    memberStamp.delete(key);
+  }
   return fetched;
 }
 
 /**
- * Enforces both server-ID isolation and role-based edit permissions:
+ * Enforces strict server-ID isolation and role-based permissions:
  * - A user can ONLY view or change data for a specific server ID they belong to and are authorized for.
- * - A user can ONLY edit settings if they are the server owner OR hold the configured admin role(s) for that server.
+ * - Only the server owner OR a member holding the configured admin role(s) for that server can view logs/backups or edit settings.
+ * - Manage Server without the owner/admin role does NOT grant read access to deleted messages or attachments.
  * - Owner-only actions (e.g. changing the admin role) require the server owner.
  */
 async function checkServerAccess(client, userId, serverId, { requireEdit = false, requireOwner = false, fresh = false } = {}) {
   if (!isValidSnowflake(userId)) {
     return { allowed: false, code: 401, reason: 'Invalid user session' };
+  }
+  if (!isAllowedUser(userId)) {
+    return { allowed: false, code: 403, reason: 'Your account is not authorized to access this dashboard' };
   }
   if (!isValidSnowflake(serverId)) {
     return { allowed: false, code: 400, reason: 'Invalid server ID' };
@@ -76,14 +104,13 @@ async function checkServerAccess(client, userId, serverId, { requireEdit = false
 
   const adminRoleIds = getAdminRoleIds(guild.id);
   const hasAdminRole = !!member && adminRoleIds.some((rid) => member.roles.cache.has(rid));
-  const hasManageGuild = !!member && member.permissions.has(PermissionFlagsBits.ManageGuild);
 
   const canEdit = isOwner || hasAdminRole;
-  const canView = canEdit || hasManageGuild;
-  const role = isOwner ? 'owner' : hasAdminRole ? 'admin' : canView ? 'viewer' : 'none';
+  const canView = canEdit;
+  const role = isOwner ? 'owner' : hasAdminRole ? 'admin' : 'none';
 
   if (!canView) {
-    return { allowed: false, code: 403, reason: 'You do not have access to this server' };
+    return { allowed: false, code: 403, reason: 'Only the server owner or configured admin role can access this server' };
   }
   if (requireOwner && !isOwner) {
     return { allowed: false, code: 403, reason: 'Only the server owner can perform this action' };
@@ -137,6 +164,8 @@ async function getAccessibleGuilds(client, userId, candidateGuildIds = null) {
 module.exports = {
   isValidSnowflake,
   isAllowedGuild,
+  isAllowedUser,
+  isOperator,
   getAdminRoleIds,
   setAdminRoleIds,
   checkServerAccess,

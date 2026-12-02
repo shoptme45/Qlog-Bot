@@ -452,7 +452,7 @@ describe('/voice Slash Command & Interactive Panel', () => {
     const voiceDef = commands.defs.find((d) => d.name === 'voice');
     assert.ok(voiceDef, '/voice command definition exists');
     const subs = voiceDef.options.map((o) => o.name);
-    assert.deepEqual(subs, ['panel', 'join', 'leave', 'silent', 'reconnect', 'status']);
+    assert.deepEqual(subs, ['panel', 'join']);
 
     const gid = TEST_GUILD_IDS[1];
     const guild = createMockGuild({ guildId: gid });
@@ -470,7 +470,7 @@ describe('/voice Slash Command & Interactive Panel', () => {
     ]);
   });
 
-  it('handles /voice silent, /voice reconnect, and button interactions with access checks', async () => {
+  it('handles /voice panel and button interactions with access checks', async () => {
     const gid = TEST_GUILD_IDS[1];
     const guild = createMockGuild({ guildId: gid, ownerId: '222222222222222222' });
     const replies = [];
@@ -494,11 +494,11 @@ describe('/voice Slash Command & Interactive Panel', () => {
       async update(p) { replies.push({ type: 'update', p }); },
     });
 
-    await commands.handle(mkInteraction({ userId: '666666666666666666', sub: 'reconnect', booleans: { enabled: false } }));
+    await commands.handle(mkInteraction({ userId: '666666666666666666', sub: 'panel' }));
     assert.match(replies.at(-1).p.content, /🔒/);
 
-    await commands.handle(mkInteraction({ sub: 'reconnect', booleans: { enabled: false } }));
-    assert.match(replies.at(-1).p.content, /Auto-reconnect is now \*\*OFF\*\*/);
+    await commands.handle(mkInteraction({ sub: 'panel' }));
+    assert.equal(replies.at(-1).p.embeds.length, 1);
 
     await commands.handle(mkInteraction({ customId: 'qlog:voice:toggle_silent' }));
     const btnLabels = replies.at(-1).p.components[0].components.map((b) => b.data.label);
@@ -596,7 +596,7 @@ describe('Dashboard Voice API Routes & Legal Pages', () => {
       assert.equal(termsRes.status, 200);
       assert.match(termsRes.raw, /Terms of Service/);
 
-      // View-only member (ManageGuild without owner/admin role) can GET /api/voice but is blocked from mutating
+      // Strict tenant isolation: ManageGuild without owner/admin role is blocked from both viewing and mutating
       const viewerId = '555555555555555555';
       guild.members.cache.set(viewerId, {
         id: viewerId,
@@ -634,7 +634,7 @@ describe('Dashboard Voice API Routes & Legal Pages', () => {
         if (data) req.write(data);
         req.end();
       });
-      assert.equal((await viewerReq('GET', '/api/voice')).status, 200);
+      assert.equal((await viewerReq('GET', '/api/voice')).status, 403);
       assert.equal((await viewerReq('PUT', '/api/voice/settings', { silentFrames: false })).status, 403);
       assert.equal((await viewerReq('POST', '/api/voice/silent-frame', {})).status, 403);
     } finally {

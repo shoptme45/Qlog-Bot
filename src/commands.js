@@ -70,8 +70,6 @@ const defs = [
       .addBooleanOption((o) => o.setName('enabled').setDescription('Turn automatic backups on or off').setRequired(true))
       .addIntegerOption((o) => o.setName('interval_hours').setDescription('Hours between auto backups (1–720)').setMinValue(1).setMaxValue(720))
       .addIntegerOption((o) => o.setName('keep').setDescription('Max backups to keep (1–50)').setMinValue(1).setMaxValue(50)))
-    .addSubcommand((s) => s.setName('delete').setDescription('Delete a saved server backup')
-      .addIntegerOption((o) => o.setName('id').setDescription('Backup ID').setRequired(true)))
     .addSubcommand((s) => s.setName('restore').setDescription('Restore roles, channels & settings from a backup (owner or admin role)')
       .addIntegerOption((o) => o.setName('id').setDescription('Backup ID').setRequired(true))
       .addBooleanOption((o) => o.setName('clear_existing').setDescription('Delete existing channels/roles before restoring (default: false)'))
@@ -80,22 +78,13 @@ const defs = [
   new SlashCommandBuilder().setName('adminrole').setDescription('Configure which role can edit bot settings (server owner only)')
     .addSubcommand((s) => s.setName('set').setDescription('Set the admin role allowed to edit settings')
       .addRoleOption((o) => o.setName('role').setDescription('Admin role').setRequired(true)))
-    .addSubcommand((s) => s.setName('clear').setDescription('Clear the admin role (only server owner can edit)'))
-    .addSubcommand((s) => s.setName('show').setDescription('Show the current admin role')),
+    .addSubcommand((s) => s.setName('clear').setDescription('Clear the admin role (only server owner can edit)')),
 
   new SlashCommandBuilder().setName('voice').setDescription('Voice keep-alive (silent Opus frames) & auto-reconnect').setDefaultMemberPermissions(MANAGE)
     .addSubcommand((s) => s.setName('panel').setDescription('Open the interactive voice control panel with buttons')
       .addBooleanOption((o) => o.setName('public').setDescription('Post visibly in this channel instead of privately (default: false)')))
     .addSubcommand((s) => s.setName('join').setDescription('Join a voice channel with silent Opus frames & auto-reconnect')
-      .addChannelOption((o) => voiceCh(o, true)))
-    .addSubcommand((s) => s.setName('leave').setDescription('Leave the current voice channel'))
-    .addSubcommand((s) => s.setName('silent').setDescription('Toggle or send Silent Opus Frames (beat idle timeout)')
-      .addBooleanOption((o) => o.setName('enabled').setDescription('Turn automatic silent Opus frames on or off'))
-      .addIntegerOption((o) => o.setName('interval_sec').setDescription('Seconds between silent frames (5–120)').setMinValue(5).setMaxValue(120))
-      .addBooleanOption((o) => o.setName('send_now').setDescription('Send a silent Opus frame immediately')))
-    .addSubcommand((s) => s.setName('reconnect').setDescription('Toggle auto-reconnect on voice server drops (skips mod disconnects)')
-      .addBooleanOption((o) => o.setName('enabled').setDescription('Turn auto-reconnect on or off').setRequired(true)))
-    .addSubcommand((s) => s.setName('status').setDescription('Show current voice status and interactive controls')),
+      .addChannelOption((o) => voiceCh(o, true))),
 ].map((d) => d.toJSON());
 
 const eph = { flags: MessageFlags.Ephemeral };
@@ -178,13 +167,13 @@ function buildVoicePanel(guild, voiceMgr = voice) {
 function requiredAccess(i) {
   const cmd = i.commandName;
   const sub = i.options.getSubcommand(false);
-  if (cmd === 'adminrole' && sub !== 'show') return { requireOwner: true };
+  if (cmd === 'adminrole') return { requireOwner: true };
   if (cmd === 'backup' && sub !== 'list') return { requireEdit: true };
   if (cmd === 'format') return { requireEdit: true };
   if (cmd === 'logging' && sub !== 'status') return { requireEdit: true };
   if (cmd === 'ignore' && sub !== 'list') return { requireEdit: true };
   if (cmd === 'automation' && sub !== 'list') return { requireEdit: true };
-  if (cmd === 'voice' && !['status', 'panel'].includes(sub)) return { requireEdit: true };
+  if (cmd === 'voice' && sub !== 'panel') return { requireEdit: true };
   return { requireEdit: false, requireOwner: false };
 }
 
@@ -323,10 +312,6 @@ const handlers = {
       });
       return i.reply({ content: `✅ Auto backup is now **${cfg.enabled ? 'ON' : 'OFF'}** (every ${cfg.intervalHours}h, keeping latest ${cfg.keep}).`, ...eph });
     }
-    if (sub === 'delete') {
-      const ok = SB.deleteServerBackup(i.guildId, i.options.getInteger('id'));
-      return i.reply({ content: ok ? '✅ Backup deleted.' : 'No backup with that ID for this server.', ...eph });
-    }
     if (sub === 'restore') {
       await i.deferReply(eph);
       const stats = await SB.restoreServerBackup(i.guild, i.options.getInteger('id'), {
@@ -350,62 +335,18 @@ const handlers = {
       setAdminRoleIds(i.guildId, []);
       return i.reply({ content: '✅ Admin role cleared. Only the server owner can edit settings now.', ...eph });
     }
-    const ids = getAdminRoleIds(i.guildId);
-    return i.reply({
-      content: ids.length
-        ? `Current admin role(s): ${ids.map((id) => `<@&${id}>`).join(', ')}`
-        : 'No admin role set — only the server owner can edit settings.',
-      ...eph,
-      allowedMentions: { parse: [] },
-    });
   },
 
   async voice(i) {
     const sub = i.options.getSubcommand();
-    if (sub === 'panel' || sub === 'status') {
-      const isPublic = sub === 'panel' && !!i.options.getBoolean('public');
-      return i.reply({ ...buildVoicePanel(i.guild), ...(isPublic ? {} : eph) });
+    if (sub === 'panel') {
+      return i.reply({ ...buildVoicePanel(i.guild), ...(i.options.getBoolean('public') ? {} : eph) });
     }
     if (sub === 'join') {
       const ch = i.options.getChannel('channel');
       await i.deferReply(eph);
       await voice.joinChannel(i.guild, ch.id);
       return i.editReply({ content: `✅ Connecting to <#${ch.id}>.`, ...buildVoicePanel(i.guild) });
-    }
-    if (sub === 'leave') {
-      voice.leaveChannel(i.guildId, i.guild);
-      return i.reply({ content: '🛑 Left the voice channel.', ...buildVoicePanel(i.guild), ...eph });
-    }
-    if (sub === 'silent') {
-      const enabled = i.options.getBoolean('enabled');
-      const intervalSec = i.options.getInteger('interval_sec');
-      const sendNow = i.options.getBoolean('send_now');
-      const cur = voice.getVoiceConfig(i.guildId);
-      if (enabled === null && intervalSec === null && !sendNow) {
-        voice.setVoiceConfig(i.guildId, { silentFrames: !cur.silentFrames }, i.guild);
-      } else if (enabled !== null || intervalSec !== null) {
-        voice.setVoiceConfig(i.guildId, {
-          ...(enabled !== null ? { silentFrames: enabled } : {}),
-          ...(intervalSec !== null ? { intervalSec } : {}),
-        }, i.guild);
-      }
-      if (sendNow) {
-        voice.sendSilentOpusFrame(i.guildId, i.guild);
-      }
-      const next = voice.getVoiceConfig(i.guildId);
-      const summary = sendNow
-        ? `✅ Sent a silent Opus frame. Auto silent frames: **${next.silentFrames ? `ON (${next.intervalSec}s)` : 'OFF'}**.`
-        : `✅ Silent Opus frames: **${next.silentFrames ? `ON (every ${next.intervalSec}s)` : 'OFF'}**.`;
-      return i.reply({ content: summary, ...buildVoicePanel(i.guild), ...eph });
-    }
-    if (sub === 'reconnect') {
-      const enabled = i.options.getBoolean('enabled');
-      voice.setVoiceConfig(i.guildId, { autoReconnect: enabled }, i.guild);
-      return i.reply({
-        content: `✅ Auto-reconnect is now **${enabled ? 'ON' : 'OFF'}** (skips 4014 moderator disconnects via Audit Log).`,
-        ...buildVoicePanel(i.guild),
-        ...eph,
-      });
     }
   },
 };
