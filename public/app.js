@@ -55,45 +55,6 @@ function goToServerSelect() {
   location.hash = '#/servers';
 }
 
-async function logoutNow() {
-  try { await fetch('/auth/logout', { method: 'POST', headers: { 'X-Dash': '1' } }); } catch {}
-  S.me = null; S.cfg = null; S.guildId = '';
-  localStorage.removeItem('guildId');
-  showLogin();
-}
-
-function promptPrivateKey(actionLabel) {
-  return new Promise((resolve) => {
-    const dlg = h('dialog', { class: 'key-dlg', 'aria-labelledby': 'seal-dlg-title' });
-    const keyIn = h('input', {
-      class: 'inp',
-      type: 'password',
-      autocomplete: 'off',
-      placeholder: 'Paste your offline backup private key…',
-      autofocus: true,
-      style: 'width:100%',
-    });
-    const cancelBtn = h('button', { type: 'submit', value: 'cancel', class: 'btn g' }, 'Cancel');
-    const unlockBtn = h('button', { type: 'submit', value: 'unlock', class: 'btn' }, actionLabel);
-    const form = h('form', { method: 'dialog', class: 'stack' },
-      h('h1', { id: 'seal-dlg-title' }, 'Unlock zero-knowledge backup'),
-      h('p', { class: 'mut', style: 'margin:0' }, 'This backup is sealed with your public key. Paste your offline private key to decrypt it for this action only (never stored on the server).'),
-      keyIn,
-      h('div', { class: 'row wrap', style: 'justify-content:flex-end' }, cancelBtn, unlockBtn));
-    dlg.append(form);
-    dlg.addEventListener('close', () => {
-      const rv = dlg.returnValue;
-      dlg.returnValue = '';
-      const val = rv === 'unlock' ? keyIn.value.trim() : '';
-      keyIn.value = '';
-      dlg.remove();
-      resolve(val || null);
-    });
-    document.body.append(dlg);
-    dlg.showModal();
-  });
-}
-
 function showLogin() {
   root.replaceChildren(h('div', { class: 'login' }, h('div', { class: 'card login-card' },
     h('img', { class: 'login-banner', src: '/assets/banner.png', alt: 'Qlog — Private logging for your server' }),
@@ -143,7 +104,7 @@ async function pgLanding() {
       h('div', { class: 'row wrap' },
         data.user ? pill(data.user.name) : null,
         data.inviteUrl ? h('a', { class: 'btn sm', href: data.inviteUrl, target: '_blank', rel: 'noopener' }, '+ Add to server') : null,
-        h('button', { type: 'button', class: 'btn g sm', onclick: logoutNow }, 'Sign out'))),
+        h('a', { class: 'btn g sm', href: '/auth/logout' }, 'Sign out'))),
     h('main', { class: 'main' },
       h('div', { class: 'land-banner-wrap' },
         h('img', { class: 'land-banner', src: '/assets/banner.png', alt: 'Qlog — Private logging for your server' })),
@@ -152,58 +113,11 @@ async function pgLanding() {
       grid)));
 }
 
-const hasNativeSwitch = typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
-const hasNativeInvoker = typeof HTMLButtonElement !== 'undefined' && 'commandForElement' in HTMLButtonElement.prototype;
-
-if (!hasNativeInvoker) {
-  if (!globalThis.CommandEvent) {
-    globalThis.CommandEvent = class CommandEvent extends Event {
-      constructor(type, { source, command, ...options } = {}) {
-        super(type, options);
-        this.source = source;
-        this.command = command;
-      }
-    };
-  }
-  document.addEventListener('click', (event) => {
-    if (event.defaultPrevented) return;
-    const button = event.composedPath().find((el) => el.matches?.('button[commandfor]'));
-    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
-    const target = button.getRootNode().getElementById(button.getAttribute('commandfor'));
-    const command = button.getAttribute('command');
-    if (target && command) {
-      target.dispatchEvent(new CommandEvent('command', { command, source: button }));
-    }
-  });
-}
-
-function switchInput({ id, name, checked, disabled, describedby }) {
-  const props = {
-    type: 'checkbox',
-    id,
-    name,
-    switch: true,
-    checked: !!checked,
-    disabled: !!disabled,
-  };
-  if (describedby) props['aria-describedby'] = describedby;
-  if (!hasNativeSwitch) {
-    props.role = 'switch';
-    props.class = 'switch-ctrl';
-  }
-  return h('input', props);
-}
-
-const srAnnouncer = h('div', { 'aria-live': 'polite', class: 'visually-hidden' });
-if (document.body) document.body.append(srAnnouncer);
-let srAnnounceTimer = null;
-
 // ---------- shell (inside a selected server) ----------
 const NAV = [
   ['overview', 'Overview', 'overview'],
   ['logging/channels', 'Logging', 'logging'],
   ['logs', 'Live logs', 'logs'],
-  ['voice', 'Voice', 'voice'],
   ['automations', 'Automations', 'automations'],
   ['backups', 'Backups', 'backups'],
   ['settings', 'Settings', 'settings'],
@@ -218,7 +132,7 @@ function shell(active, main) {
           : h('i', { class: 'av' }, S.me.guild.name[0]),
         h('span', { class: 'grow', style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, S.me.guild.name, h('small', {}, roleLabel(S.me.access.role)))),
       h('button', { class: 'nav-back', onclick: goToServerSelect }, '← Select server'),
-      h('nav', { class: 'nav-links', 'aria-label': 'Primary' }, NAV.map(([k, n, g]) => h('a', { href: '#/' + k, class: g === active ? 'on' : '' }, n))),
+      NAV.map(([k, n, g]) => h('a', { href: '#/' + k, class: g === active ? 'on' : '' }, n)),
       h('div', { class: 'grow' })),
     main));
 }
@@ -238,7 +152,7 @@ async function pgOverview(main) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('width', '220'); svg.setAttribute('height', '64'); svg.setAttribute('viewBox', '0 0 220 64'); svg.setAttribute('aria-hidden', 'true');
   const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-  for (const [k, v] of Object.entries({ fill: 'none', stroke: '#fff', 'stroke-width': '2.5', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', pathLength: '1', points: pts })) pl.setAttribute(k, v);
+  for (const [k, v] of Object.entries({ fill: 'none', stroke: '#fff', 'stroke-width': '2.5', 'stroke-linejoin': 'round', points: pts })) pl.setAttribute(k, v);
   svg.append(pl);
   const count = h('div', { class: 'big' }, o.eventsToday.toLocaleString());
   const list = h('div', {});
@@ -289,21 +203,14 @@ async function pgBackups(main) {
   let activeRestoreId = null;
 
   const drawStorage = () => {
-    const rows = [
+    storageBody.replaceChildren(kv([
       ['Messages stored', st.messages.toLocaleString()],
       ['Log entries', st.logs.toLocaleString()],
-      ['Saved files (this server)', `${bytes(st.filesBytes)}${st.quotas ? ` / ${bytes(st.quotas.maxGuildAttachmentBytes)}` : ''}`],
-      ['Server backups (this server)', `${bytes(st.backupsBytes || 0)}${st.quotas ? ` / ${bytes(st.quotas.maxGuildBackupBytes)}` : ''}`],
-      ['Zero-knowledge sealing', (data.sealingActive || st.sealingActive) ? 'Active (host cannot decrypt)' : 'Standard ENCRYPTION_KEY'],
-    ];
-    if (st.isOperator) {
-      rows.push(
-        ['Host Database', bytes(st.dbBytes || 0)],
-        ['Last DB backup', st.lastBackup ? ago(st.lastBackup) : 'Never'],
-        ['DB backups kept', `${(st.backups || []).length} (newest 7)`],
-      );
-    }
-    storageBody.replaceChildren(kv(rows));
+      ['Saved files (this server)', bytes(st.filesBytes)],
+      ['Database', bytes(st.dbBytes)],
+      ['Last DB backup', st.lastBackup ? ago(st.lastBackup) : 'Never'],
+      ['DB backups kept', `${st.backups.length} (newest 7)`],
+    ]));
   };
 
   const drawAuto = () => {
@@ -354,14 +261,9 @@ async function pgBackups(main) {
         goBtn.textContent = 'Restoring…';
         act(async () => {
           try {
-            let privateKey = null;
-            if (target.sealed) {
-              privateKey = await promptPrivateKey('Unlock & restore');
-              if (!privateKey) return;
-            }
             const r = target.snapshot
               ? await api('/server-backups/restore-json', { method: 'POST', body: { snapshot: target.snapshot, clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } })
-              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis, ...(privateKey ? { privateKey } : {}) } });
+              : await api(`/server-backups/${target.id}/restore`, { method: 'POST', body: { clearExisting: exact, safetyBackup: safety, restoreMessages: restoreMsgs, restoreEmojis } });
             if (r.backups) data.backups = r.backups;
             st = await api('/storage');
             activeRestoreId = null;
@@ -400,7 +302,7 @@ async function pgBackups(main) {
     try {
       const snap = JSON.parse(await file.text());
       if (!snap?.server) return toast('Invalid backup JSON file', 'err');
-      if (!snap?.server?.id || String(snap.server.id) !== String(S.me.guild.id)) return toast('Access denied: missing or mismatched server ID in backup JSON', 'err');
+      if (snap.server.id && String(snap.server.id) !== String(S.me.guild.id)) return toast('Access denied: this backup belongs to a different server', 'err');
       openRestorePanel({
         title: `uploaded file (${file.name})`,
         shortTitle: file.name,
@@ -410,50 +312,21 @@ async function pgBackups(main) {
     } catch { toast('Could not parse JSON file', 'err'); }
   };
 
-  const downloadBackup = async (b) => {
-    let privateKey = null;
-    if (b.sealed) {
-      privateKey = await promptPrivateKey('Unlock & download');
-      if (!privateKey) return;
-    }
-    await act(async () => {
-      const r = await fetch(`/api/server-backups/${b.id}/download`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Dash': '1', 'X-Guild-Id': S.guildId },
-        body: JSON.stringify(privateKey ? { privateKey } : {}),
-      });
-      if (r.status === 401) { showLogin(); return; }
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.error || r.statusText);
-      }
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `server-backup-${S.me.guild.id}-${b.id}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
-  };
-
   const drawList = () => {
     const rows = data.backups || [];
     listEl.replaceChildren(...(rows.length ? rows.map((b) => h('div', { class: 'li' },
       h('span', {},
         pill(b.type === 'auto' ? 'Auto' : 'Manual', b.type === 'auto' ? 'pro' : 'ok'), ' ',
-        b.sealed ? [pill('Sealed', 'pro'), ' '] : null,
         h('b', {}, `#${b.id}`), b.label ? ` · ${b.label}` : '',
         h('span', { class: 'mut' }, ` · ${b.role_count} roles, ${b.category_count} categories, ${b.channel_count} channels, ${b.emoji_count} emojis, ${b.message_count || 0} msgs, ${b.media_count || 0} images/files · ${bytes(b.size_bytes)} · ${ago(b.created_at)}`)),
       h('div', { class: 'row' },
         editable ? h('button', { class: 'btn sm', onclick: () => openRestorePanel({
           id: b.id,
-          sealed: !!b.sealed,
           title: `Backup #${b.id}${b.label ? ` (${b.label})` : ''}`,
           shortTitle: `#${b.id}`,
           summary: `#${b.id}${b.label ? ` · ${b.label}` : ''} (${b.role_count} roles, ${b.channel_count} channels)`,
         }) }, activeRestoreId === b.id ? 'Selected' : 'Restore') : null,
-        editable ? h('button', { type: 'button', class: 'btn g sm', onclick: () => downloadBackup(b) }, 'JSON') : null,
+        editable ? h('a', { class: 'btn g sm', href: guildUrl(`/api/server-backups/${b.id}/download`) }, 'JSON') : null,
         editable ? h('button', { class: 'btn g sm', onclick: () => act(async () => {
           data = { ...data, backups: (await api(`/server-backups/${b.id}`, { method: 'DELETE' })).backups };
           if (activeRestoreId === b.id) { activeRestoreId = null; restoreSlot.replaceChildren(); }
@@ -672,315 +545,6 @@ async function pgAuto(main) {
       h('section', { class: 'card' }, h('h2', { class: 'h2' }, 'Your automations'), note, list)));
 }
 
-// ---------- voice protection (silent opus frames + auto-reconnect) ----------
-async function pgVoice(main) {
-  let v = await api('/voice');
-  const editable = canEdit();
-  let busy = false;
-
-  const statusPill = h('span', {});
-  const spinner = h('progress', { class: 'loading-spinner', 'aria-label': 'Updating voice connection', hidden: true });
-  const kvBox = h('div', { class: 'kv' });
-  const noticeBox = h('div', {});
-  const formStatus = h('span', { class: 'mut', role: 'status', 'aria-live': 'polite' });
-
-  const chSel = h('select', { class: 'sel', id: 'vc-channel', name: 'channelId', disabled: !editable, 'aria-describedby': 'vc-channel-hint' },
-    h('option', { value: '' }, v.voiceChannels.length ? 'Select a voice channel…' : 'No voice channels found'),
-    v.voiceChannels.map((c) => h('option', { value: c.id }, '🔊 ' + c.name)));
-  chSel.value = v.config.channelId || '';
-
-  const silentSw = switchInput({ id: 'vc-silent', name: 'silentFrames', checked: v.config.silentFrames, disabled: !editable, describedby: 'vc-silent-hint' });
-  const intervalIn = h('input', {
-    class: 'inp',
-    id: 'vc-interval',
-    name: 'intervalSec',
-    type: 'number',
-    min: 5,
-    max: 120,
-    step: 1,
-    inputmode: 'numeric',
-    required: true,
-    value: v.config.intervalSec,
-    disabled: !editable,
-    'aria-invalid': 'false',
-    'aria-describedby': 'vc-interval-hint',
-    'data-error': 'vc-interval-err',
-  });
-  const intervalErr = h('span', { class: 'field-err', id: 'vc-interval-err', hidden: true },
-    h('span', { role: 'img', 'aria-label': 'Error' }, '❌'),
-    ' Enter a whole number between 5 and 120 seconds.');
-  const reconnectSw = switchInput({ id: 'vc-reconnect', name: 'autoReconnect', checked: v.config.autoReconnect, disabled: !editable, describedby: 'vc-reconnect-hint' });
-  const deafSw = switchInput({ id: 'vc-deaf', name: 'selfDeaf', checked: v.config.selfDeaf, disabled: !editable, describedby: 'vc-deaf-hint' });
-
-  const linkIntervalError = (shown) => {
-    const ids = ['vc-interval-hint'];
-    if (shown) ids.push('vc-interval-err');
-    intervalIn.setAttribute('aria-describedby', ids.join(' '));
-  };
-
-  let intervalTouched = false;
-  let intervalAnnounced = false;
-  const validateInterval = (showError, announce = false) => {
-    const raw = intervalIn.value.trim();
-    const num = Number(raw);
-    const msg = (!raw || !Number.isInteger(num) || num < 5 || num > 120)
-      ? 'Enter a whole number between 5 and 120 seconds.'
-      : '';
-    intervalIn.setCustomValidity(msg);
-    if (msg && showError) {
-      intervalIn.classList.add('user-invalid-fallback');
-      intervalIn.setAttribute('aria-invalid', 'true');
-      linkIntervalError(true);
-      intervalErr.hidden = false;
-      if (announce && !intervalAnnounced) {
-        intervalAnnounced = true;
-        clearTimeout(srAnnounceTimer);
-        srAnnouncer.textContent = '';
-        srAnnounceTimer = setTimeout(() => {
-          srAnnouncer.textContent = 'Silent frame interval (seconds): Error: ' + msg;
-        }, 500);
-      }
-    } else if (!msg) {
-      intervalIn.classList.remove('user-invalid-fallback');
-      intervalIn.setAttribute('aria-invalid', 'false');
-      linkIntervalError(false);
-      intervalErr.hidden = true;
-      intervalAnnounced = false;
-      clearTimeout(srAnnounceTimer);
-      srAnnouncer.textContent = '';
-    }
-    return !msg;
-  };
-  intervalIn.addEventListener('blur', () => {
-    if (!intervalTouched && intervalIn.value === String(v.config.intervalSec)) return;
-    intervalTouched = true;
-    validateInterval(true, true);
-  });
-  intervalIn.addEventListener('input', () => {
-    intervalTouched = true;
-    if (intervalIn.getAttribute('aria-invalid') === 'true') {
-      validateInterval(true, false);
-    } else {
-      intervalIn.setCustomValidity('');
-      intervalIn.classList.remove('user-invalid-fallback');
-      intervalIn.setAttribute('aria-invalid', 'false');
-      linkIntervalError(false);
-      intervalErr.hidden = true;
-    }
-  });
-
-  const silentBadge = h('span', { class: 'pill', 'aria-hidden': 'true' });
-  const reconnectBadge = h('span', { class: 'pill', 'aria-hidden': 'true' });
-  const btnJoin = h('button', { type: 'button', class: 'btn', commandfor: 'voice-control-panel', command: '--voice-join' }, 'Join voice channel');
-  const btnSend = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-send-silent' }, 'Send silent Opus frame');
-  const btnToggleSilent = h('button', { type: 'button', class: 'btn g btn-toggle', commandfor: 'voice-control-panel', command: '--voice-toggle-silent', 'aria-pressed': String(v.config.silentFrames) }, 'Silent frames', silentBadge);
-  const btnToggleReconnect = h('button', { type: 'button', class: 'btn g btn-toggle', commandfor: 'voice-control-panel', command: '--voice-toggle-reconnect', 'aria-pressed': String(v.config.autoReconnect) }, 'Auto-reconnect', reconnectBadge);
-  const btnLeave = h('button', { type: 'button', class: 'btn g', commandfor: 'voice-control-panel', command: '--voice-leave' }, 'Disconnect');
-  const btnRefresh = h('button', { type: 'button', class: 'btn g sm', commandfor: 'voice-control-panel', command: '--voice-refresh' }, 'Refresh');
-  const btnSave = h('button', { type: 'submit', class: 'btn', 'aria-disabled': !editable ? 'true' : null }, 'Save voice settings');
-
-  const syncButtons = () => {
-    const st = v.state, cfg = v.config;
-    const ready = st.status === 'ready';
-    const disconnected = st.status === 'disconnected';
-    silentBadge.textContent = cfg.silentFrames ? 'ON' : 'OFF';
-    silentBadge.className = 'pill ' + (cfg.silentFrames ? 'ok' : '');
-    btnToggleSilent.setAttribute('aria-pressed', String(cfg.silentFrames));
-    reconnectBadge.textContent = cfg.autoReconnect ? 'ON' : 'OFF';
-    reconnectBadge.className = 'pill ' + (cfg.autoReconnect ? 'ok' : '');
-    btnToggleReconnect.setAttribute('aria-pressed', String(cfg.autoReconnect));
-
-    const setDisabled = (btn, off) => {
-      if (off) btn.setAttribute('aria-disabled', 'true');
-      else btn.removeAttribute('aria-disabled');
-    };
-    setDisabled(btnJoin, !editable || busy);
-    setDisabled(btnSend, !editable || busy || !ready);
-    setDisabled(btnToggleSilent, !editable || busy);
-    setDisabled(btnToggleReconnect, !editable || busy);
-    setDisabled(btnLeave, !editable || busy || disconnected);
-    setDisabled(btnRefresh, busy);
-    setDisabled(btnSave, !editable || busy);
-    spinner.hidden = !busy;
-  };
-
-  const renderState = () => {
-    const st = v.state, cfg = v.config;
-    let label = 'Disconnected', cls = '';
-    if (st.status === 'ready') { label = 'Connected'; cls = 'ok'; }
-    else if (st.status === 'reconnecting') { label = `Reconnecting (attempt #${st.reconnectAttempts})`; cls = 'warn'; }
-    else if (st.status === 'connecting' || st.status === 'signalling') { label = 'Connecting…'; cls = 'warn'; }
-    else if (st.modDisconnected) { label = 'Stopped · Moderator disconnected'; cls = 'bad'; }
-
-    statusPill.replaceChildren(pill(label, cls));
-
-    const rows = [
-      ['Channel', st.channelName ? `🔊 ${st.channelName}` : (st.channelId || 'Not selected')],
-      ['Silent Opus frames', cfg.silentFrames ? `Enabled (every ${cfg.intervalSec}s)` : 'Disabled'],
-      ['Frames sent', st.lastFrameAt ? `${st.framesSent.toLocaleString()} · last ${ago(st.lastFrameAt)}` : String(st.framesSent.toLocaleString())],
-      ['Auto-reconnect', cfg.autoReconnect ? 'Enabled (skips 4014 mod kicks via Audit Log)' : 'Disabled'],
-      ['Connected since', st.connectedAt && st.status === 'ready' ? ago(st.connectedAt) : '—'],
-      ['Voice WS ping', st.wsPing != null ? `${Math.round(st.wsPing)} ms` : '—'],
-    ];
-    if (st.lastDisconnectReason) rows.push(['Last event', st.lastDisconnectReason]);
-    if (st.lastError) rows.push(['Last error', st.lastError]);
-    kvBox.replaceChildren(...rows.flatMap(([k, val]) => [h('span', {}, k), h('span', {}, val)]));
-
-    if (st.modDisconnected) {
-      noticeBox.replaceChildren(h('div', { class: 'card banner', role: 'status' },
-        pill('4014 Audit Log Check', 'warn'),
-        h('span', { class: 'mut' }, 'Auto-reconnect was skipped because Audit Logs recorded a moderator disconnecting the bot.')));
-    } else {
-      noticeBox.replaceChildren();
-    }
-    syncButtons();
-  };
-
-  const syncFormInputs = () => {
-    chSel.value = v.config.channelId || '';
-    silentSw.checked = v.config.silentFrames;
-    intervalIn.value = String(v.config.intervalSec);
-    reconnectSw.checked = v.config.autoReconnect;
-    deafSw.checked = v.config.selfDeaf;
-    intervalTouched = false;
-    validateInterval(false, false);
-  };
-
-  const runAction = async (fn, okMsg) => {
-    if (busy) return;
-    busy = true;
-    syncButtons();
-    try {
-      const next = await fn();
-      if (next) { v = next; renderState(); syncFormInputs(); }
-      if (okMsg) toast(okMsg);
-    } catch (e) {
-      if (e.message !== 'auth') toast(e.message, 'err');
-    } finally {
-      busy = false;
-      syncButtons();
-    }
-  };
-
-  const panel = h('section', { class: 'card stack', id: 'voice-control-panel' },
-    h('div', { class: 'bar' },
-      h('div', { class: 'row' }, h('h2', { class: 'h2', style: 'margin:0' }, 'Live voice controls'), spinner),
-      h('div', { class: 'row' }, statusPill, btnRefresh)),
-    kvBox,
-    h('div', { class: 'voice-actions' }, btnJoin, btnSend, btnToggleSilent, btnToggleReconnect, btnLeave));
-
-  const commandHandlers = {
-    '--voice-join': () => {
-      if (!editable) return toast('Only the server owner or configured admin role can control voice.', 'err');
-      const channelId = chSel.value || v.config.channelId;
-      if (!channelId) { chSel.focus(); return toast('Select a voice channel first', 'err'); }
-      return runAction(() => api('/voice/join', { method: 'POST', body: { channelId } }), 'Connecting to voice channel');
-    },
-    '--voice-leave': () => {
-      if (!editable || v.state.status === 'disconnected') return;
-      return runAction(() => api('/voice/leave', { method: 'POST', body: {} }), 'Disconnected from voice channel');
-    },
-    '--voice-send-silent': () => {
-      if (!editable) return toast('Only the server owner or configured admin role can send frames.', 'err');
-      if (v.state.status !== 'ready') return toast('Connect to a voice channel first', 'err');
-      return runAction(() => api('/voice/silent-frame', { method: 'POST', body: {} }), 'Silent Opus frame sent');
-    },
-    '--voice-toggle-silent': () => {
-      if (!editable) return toast('Only the server owner or configured admin role can edit settings.', 'err');
-      return runAction(() => api('/voice/settings', { method: 'PUT', body: { silentFrames: !v.config.silentFrames } }),
-        `Silent Opus frames ${!v.config.silentFrames ? 'enabled' : 'disabled'}`);
-    },
-    '--voice-toggle-reconnect': () => {
-      if (!editable) return toast('Only the server owner or configured admin role can edit settings.', 'err');
-      return runAction(() => api('/voice/settings', { method: 'PUT', body: { autoReconnect: !v.config.autoReconnect } }),
-        `Auto-reconnect ${!v.config.autoReconnect ? 'enabled' : 'disabled'}`);
-    },
-    '--voice-refresh': () => runAction(() => api('/voice'), 'Voice status refreshed'),
-  };
-
-  panel.addEventListener('command', (event) => {
-    if (event.source?.getAttribute('aria-disabled') === 'true') return;
-    const handler = commandHandlers[event.command];
-    if (handler) handler();
-  });
-
-  const settingsForm = h('form', {
-    class: 'card stack',
-    'aria-labelledby': 'voice-settings-heading',
-    novalidate: true,
-    onsubmit: (e) => {
-      e.preventDefault();
-      if (busy) return;
-      if (!editable) return toast('Only the server owner or configured admin role can save settings.', 'err');
-      intervalTouched = true;
-      if (!validateInterval(true, false)) {
-        intervalIn.focus();
-        return;
-      }
-      runAction(async () => {
-        const res = await api('/voice/settings', {
-          method: 'PUT',
-          body: {
-            channelId: chSel.value || null,
-            silentFrames: silentSw.checked,
-            intervalSec: Number(intervalIn.value),
-            autoReconnect: reconnectSw.checked,
-            selfDeaf: deafSw.checked,
-          },
-        });
-        formStatus.textContent = 'Settings saved.';
-        return res;
-      }, 'Voice protection settings saved');
-    },
-  },
-  h('h2', { class: 'h2', id: 'voice-settings-heading', style: 'margin:0' }, 'Voice protection settings'),
-  h('fieldset', { class: 'fieldset' },
-    h('legend', {}, 'Keep-alive & reconnect configuration'),
-    h('div', { class: 'field' },
-      h('label', { for: 'vc-channel' }, 'Default voice channel'),
-      h('span', { class: 'field-hint', id: 'vc-channel-hint' }, 'Channel used by Join voice channel and automatic startup restore.'),
-      chSel),
-    h('div', { class: 'switch-row' },
-      silentSw,
-      h('div', { class: 'switch-meta' },
-        h('label', { for: 'vc-silent' }, 'Send Silent Opus Frames (Beat Idle Timeout)'),
-        h('span', { class: 'field-hint', id: 'vc-silent-hint' }, 'Periodically transmits a 3-byte silent Opus packet (0xF8 0xFF 0xFE) to prevent Discord auto-kicks for inactivity.'))),
-    h('div', { class: 'field' },
-      h('label', { for: 'vc-interval' }, 'Silent frame interval (seconds)'),
-      h('span', { class: 'field-hint', id: 'vc-interval-hint' }, 'Recommended: 15–30 seconds (allowed range: 5–120 seconds).'),
-      intervalIn,
-      intervalErr),
-    h('div', { class: 'switch-row' },
-      reconnectSw,
-      h('div', { class: 'switch-meta' },
-        h('label', { for: 'vc-reconnect' }, 'Auto-Reconnect on Voice Server Drops'),
-        h('span', { class: 'field-hint', id: 'vc-reconnect-hint' }, 'Automatically rejoins after voice server/network drops. On close code 4014, checks Audit Logs and skips reconnect if a moderator disconnected the bot.'))),
-    h('div', { class: 'switch-row' },
-      deafSw,
-      h('div', { class: 'switch-meta' },
-        h('label', { for: 'vc-deaf' }, 'Self-Deafen in voice channel'),
-        h('span', { class: 'field-hint', id: 'vc-deaf-hint' }, 'Saves bandwidth and indicates the bot is not recording audio.')))),
-  h('div', { class: 'bar' },
-    formStatus,
-    btnSave));
-
-  renderState();
-  mount(main,
-    head('Voice protection', 'Keep the bot in voice with silent Opus frames and smart Audit-Log-aware auto-reconnect.'),
-    readOnlyNotice(),
-    noticeBox,
-    h('div', { class: 'grid2' }, panel, settingsForm));
-
-  live = new EventSource(guildUrl('/api/stream'));
-  live.addEventListener('voice', (m) => {
-    try {
-      const next = JSON.parse(m.data);
-      v = { ...v, config: next.config, state: next.state };
-      renderState();
-    } catch { /* ignore parse error */ }
-  });
-}
-
 // ---------- settings ----------
 async function pgSettings(main) {
   await refreshCfg();
@@ -1001,7 +565,7 @@ async function pgSettings(main) {
   mount(main, head('Settings', 'Appearance, access control, your account and server details.'),
     h('div', { class: 'grid2' },
       h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Appearance'), h('p', { class: 'mut' }, 'Choose light, dark, or follow your device.'), h('div', { class: 'seg' }, Object.values(btns))),
-      h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Account'), kv([['Signed in as', me.user.name], ['Access', roleLabel(me.access.role)], ['Can edit settings', canEdit() ? 'Yes' : 'No (view only)']]), h('button', { type: 'button', class: 'btn g', onclick: logoutNow }, 'Sign out')),
+      h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Account'), kv([['Signed in as', me.user.name], ['Access', roleLabel(me.access.role)], ['Can edit settings', canEdit() ? 'Yes' : 'No (view only)']]), h('a', { class: 'btn g', href: '/auth/logout' }, 'Sign out')),
       h('section', { class: 'card stack' }, h('h2', { class: 'h2' }, 'Admin role'),
         h('p', { class: 'mut' }, 'Only the server owner or members with this specific role can edit settings for this server.'),
         isOwner()
@@ -1014,10 +578,8 @@ async function pgSettings(main) {
 
 // ---------- theme + router ----------
 function applyTheme() {
-  const p = localStorage.getItem('theme') || 'auto', r = document.documentElement;
-  const next = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-  if (r.dataset.theme && r.dataset.theme !== next) { r.classList.add('theme-fade'); setTimeout(() => r.classList.remove('theme-fade'), 450); }
-  r.dataset.theme = next;
+  const p = localStorage.getItem('theme') || 'auto';
+  document.documentElement.dataset.theme = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
 }
 if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -1028,37 +590,20 @@ const ROUTES = {
   'logging/format': [pgFormat, 'logging'],
   'logging/retention': [pgRetention, 'logging'],
   logs: [pgLogs, 'logs'],
-  voice: [pgVoice, 'voice'],
   automations: [pgAuto, 'automations'],
   backups: [pgBackups, 'backups'],
   settings: [pgSettings, 'settings'],
 };
-const ROUTE_TITLES = {
-  overview: 'Overview',
-  logging: 'Logging',
-  logs: 'Live logs',
-  voice: 'Voice protection',
-  automations: 'Automations',
-  backups: 'Backups',
-  settings: 'Settings',
-};
-let lastRouteKey = null;
 async function route() {
   if (live) { live.close(); live = null; }
-  clearTimeout(srAnnounceTimer);
-  srAnnouncer.textContent = '';
   const key = location.hash.replace(/^#\/?/, '');
-  document.documentElement.toggleAttribute('data-enter', key !== lastRouteKey);
-  lastRouteKey = key;
   if (!key || key === 'servers') {
-    document.title = 'Select Server | Qlog Dashboard';
     try { await pgLanding(); }
     catch (e) { if (e.message !== 'auth') root.replaceChildren(h('main', { class: 'main' }, h('p', { class: 'err' }, 'Something went wrong: ' + e.message))); }
     return;
   }
   if (!S.guildId) { location.hash = '#/servers'; return; }
   const [fn, group] = ROUTES[key] || ROUTES.overview;
-  document.title = `${ROUTE_TITLES[group] || 'Dashboard'} | Qlog Dashboard`;
   const main = h('main', { class: 'main' });
   try {
     if (!S.me || S.me.guild.id !== S.guildId) {

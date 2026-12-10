@@ -5,14 +5,11 @@ const db = require('./db');
 const config = require('./config');
 const { isAllowedGuild } = require('./access');
 const { log, isIgnored } = require('./logger');
-const { enc, dec, encBuf, decBuf, isSafeDiscordCdnUrl, dirSize, sleep } = require('./util');
-const voice = require('./voice');
+const { enc, dec, encBuf, decBuf, sleep } = require('./util');
 
 const ATT_DIR = path.join('data', 'attachments');
-const MAX_MAP_SIZE = 5000;
 const voiceJoins = new Map();
 const voiceAuditSeen = new Map(); // `${guildId}:${type}:${entryId}` -> last count
-const msgDeleteAuditSeen = new Map(); // `${guildId}:${entryId}` -> last count
 const inviteCache = new Map();
 const U = (id) => (id ? `<@${id}>` : 'Unknown');
 const T = (ms) => `<t:${Math.floor(ms / 1000)}:R>`;
@@ -23,13 +20,6 @@ function nameOf(guild, id) {
 
 function chanOf(guild, id) {
   return id ? `<#${id}>` : 'Unknown';
-}
-
-function setBounded(map, key, val) {
-  if (map.size >= MAX_MAP_SIZE && !map.has(key)) {
-    map.delete(map.keys().next().value);
-  }
-  map.set(key, val);
 }
 
 async function auditVoice(guild, type, channelId = null) {
@@ -45,30 +35,10 @@ async function auditVoice(guild, type, channelId = null) {
       const isFresh = now - e.createdTimestamp < 12000;
       const countGrew = prev !== undefined && count > prev;
       if ((prev === undefined && isFresh) || countGrew) {
-        setBounded(voiceAuditSeen, key, count);
+        voiceAuditSeen.set(key, count);
         return e;
       }
-      if (prev === undefined) setBounded(voiceAuditSeen, key, count);
-    }
-    return null;
-  } catch { return null; }
-}
-
-async function auditMessageDelete(guild, authorId, channelId) {
-  if (!guild.members.me?.permissions.has('ViewAuditLog')) return null;
-  try {
-    const res = await guild.fetchAuditLogs({ type: AuditLogEvent.MessageDelete, limit: 6 });
-    const now = Date.now();
-    for (const e of res.entries.values()) {
-      if (authorId && e.targetId !== authorId) continue;
-      if (channelId && e.extra?.channel?.id && e.extra.channel.id !== channelId) continue;
-      const key = `${guild.id}:${e.id}`;
-      const count = Number(e.extra?.count ?? 1);
-      const prev = msgDeleteAuditSeen.get(key);
-      const isFresh = now - e.createdTimestamp < 8000;
-      const countGrew = prev !== undefined && count > prev;
-      setBounded(msgDeleteAuditSeen, key, count);
-      if ((prev === undefined && isFresh) || countGrew) return e;
+      if (prev === undefined) voiceAuditSeen.set(key, count);
     }
     return null;
   } catch { return null; }
@@ -86,26 +56,17 @@ async function audit(guild, type, targetId, windowMs = 10000) {
 async function saveAttachments(msg) {
   const out = [];
   let i = 0;
-  const guildRoot = path.join(ATT_DIR, msg.guildId);
-  let usedBytes = dirSize(guildRoot);
   for (const a of msg.attachments.values()) {
     const entry = { name: a.name, size: a.size, type: a.contentType, path: null };
-    if (a.size <= config.maxAttachmentBytes && usedBytes + a.size <= config.quotas.maxGuildAttachmentBytes && (await isSafeDiscordCdnUrl(a.url))) {
+    if (a.size <= config.maxAttachmentBytes) {
       try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 12000);
-        const r = await fetch(a.url, { signal: ctrl.signal, redirect: 'error' });
-        clearTimeout(timer);
+        const r = await fetch(a.url);
         if (r.ok) {
-          const buf = Buffer.from(await r.arrayBuffer());
-          if (buf.length <= config.maxAttachmentBytes && usedBytes + buf.length <= config.quotas.maxGuildAttachmentBytes) {
-            const dir = path.join(guildRoot, msg.id);
-            await fs.promises.mkdir(dir, { recursive: true });
-            const p = path.join(dir, `${i}_${a.name.replace(/[^\w.\-]/g, '_')}`);
-            await fs.promises.writeFile(p, encBuf(buf));
-            entry.path = p;
-            usedBytes += buf.length;
-          }
+          const dir = path.join(ATT_DIR, msg.guildId, msg.id);
+          fs.mkdirSync(dir, { recursive: true });
+          const p = path.join(dir, `${i}_${a.name.replace(/[^\w.\-]/g, '_')}`);
+          fs.writeFileSync(p, encBuf(Buffer.from(await r.arrayBuffer())));
+          entry.path = p;
         }
       } catch { /* keep metadata only */ }
     }
@@ -186,11 +147,8 @@ function register(client, { onGuildJoin } = {}) {
 
   client.on(Events.GuildDelete, (g) => {
     inviteCache.delete(g.id);
-    voice.cleanupGuild(g.id);
     const prefix = `${g.id}:`;
     for (const k of voiceJoins.keys()) if (k.startsWith(prefix)) voiceJoins.delete(k);
-    for (const k of voiceAuditSeen.keys()) if (k.startsWith(prefix)) voiceAuditSeen.delete(k);
-    for (const k of msgDeleteAuditSeen.keys()) if (k.startsWith(prefix)) msgDeleteAuditSeen.delete(k);
   });
 
   // ----- messages -----
@@ -244,8 +202,8 @@ function register(client, { onGuildJoin } = {}) {
       if (isIgnored(guild, { channelId, userId: authorId, content })) { if (row) forgetMessage(guild.id, m.id); return; }
       const edits = row ? db.prepare('SELECT COUNT(*) c FROM edits WHERE message_id=?').get(m.id).c : 0;
       const stickers = row ? JSON.parse(row.stickers || '[]') : [];
-      const e = authorId ? await auditMessageDelete(guild, authorId, channelId) : null;
-      const deleter = e?.executorId || null;
+      const e = authorId ? await audit(guild, AuditLogEvent.MessageDelete, authorId, 8000) : null;
+      const deleter = e?.extra?.channel?.id === channelId ? e.executorId : null;
 
       const fields = [
         { name: 'Message author', value: nameOf(guild, authorId, m.member, m.author), inline: true },
@@ -397,15 +355,10 @@ function register(client, { onGuildJoin } = {}) {
 
   // ----- voice -----
   client.on(Events.VoiceStateUpdate, async (o, n) => {
-    const g = n.guild || o.guild;
+    const g = n.guild;
     if (!ours(g)) return;
-    const id = n.id || o.id;
+    const id = n.id;
     const key = `${g.id}:${id}`;
-    const botId = client.user?.id || g.members?.me?.id;
-    if (botId && id === botId) {
-      voiceJoins.delete(key);
-      return;
-    }
     const memberLabel = nameOf(g, id, n.member || o.member);
     const base = { category: 'voice', userId: id };
     if (!o.channelId && n.channelId) {

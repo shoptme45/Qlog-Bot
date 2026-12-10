@@ -5,15 +5,14 @@ const path = require('path');
 const { PermissionFlagsBits } = require('discord.js');
 const db = require('./db');
 const config = require('./config');
-const { checkServerAccess, getAccessibleGuilds, getAdminRoleIds, setAdminRoleIds, isAllowedUser, isOperator, isValidSnowflake } = require('./access');
+const { checkServerAccess, getAccessibleGuilds, getAdminRoleIds, setAdminRoleIds } = require('./access');
 const L = require('./logger');
 const M = require('./maintenance');
 const SB = require('./serverBackup');
-const V = require('./voice');
-const { dec, decBuf, dirSize, timingSafeEqualStr, csv, clip } = require('./util');
+const { dec, decBuf, csv, clip } = require('./util');
 
 const { CATEGORIES } = L;
-const bad = (res, msg, code = 400, extra = undefined) => res.status(code).json({ error: msg, ...(extra || {}) });
+const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 function humanize(g, s) {
   if (s == null) return s;
   return String(s)
@@ -27,15 +26,16 @@ function humanize(g, s) {
     .replace(/<a?:([a-zA-Z0-9_]+):\d+>/g, ':$1:')
     .replace(/<t:(\d+)(?::[tTdDfFR])?>/g, (_, sec) => new Date(Number(sec) * 1000).toLocaleString());
 }
-const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
-  console.error('api error:', e);
-  res.status(500).json({ error: 'Internal server error' });
-});
+const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => { console.error('api error:', e); res.status(500).json({ error: e.message }); });
 
-function safeDownloadHeader(name) {
-  const clean = String(name || 'file').replace(/[\r\n"\\]/g, '_').slice(0, 150) || 'file';
-  const ascii = clean.replace(/[^\x20-\x7E]/g, '_');
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`;
+function dirSize(dir) {
+  let n = 0;
+  if (!fs.existsSync(dir)) return 0;
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, f.name);
+    n += f.isDirectory() ? dirSize(p) : fs.statSync(p).size;
+  }
+  return n;
 }
 
 function guildFilesBytes(guildId) {
@@ -87,140 +87,78 @@ function healthReport(client, g) {
 function createApp(client) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', config.trustProxy);
+  app.set('trust proxy', 1);
 
   let baseHost = null;
-  let baseOrigin = null;
-  try {
-    const u = new URL(config.baseUrl);
-    baseHost = u.host;
-    baseOrigin = u.origin;
-  } catch {}
-
-  const secure = config.baseUrl.startsWith('https');
+  try { baseHost = new URL(config.baseUrl).host; } catch {}
   app.use((req, res, next) => {
     if (baseHost && req.headers.host && req.headers.host !== baseHost && ['localhost', '127.0.0.1'].includes(req.hostname)) {
       return res.redirect(302, `${config.baseUrl}${req.originalUrl}`);
     }
-    const headers = {
+    res.set({
       'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https://cdn.discordapp.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'same-origin',
-      'Cache-Control': 'no-store',
-    };
-    if (secure) headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
-    res.set(headers);
+      'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Cache-Control': 'no-store',
+    });
     next();
   });
   app.use(express.json({ limit: '25mb' }));
 
   const sessions = new Map();
   const states = new Map();
-  const rateBuckets = new Map();
-  const sseCounts = new Map();
-  const MAX_STATES = 2000;
-  const MAX_SESSIONS = 5000;
-  const MAX_SSE_PER_KEY = 5;
-
-  const rateLimit = (name, windowMs, max, keyFn = (req) => req.ip || 'unknown') => (req, res, next) => {
-    const now = Date.now();
-    if (rateBuckets.size > 10000) {
-      for (const [k, v] of rateBuckets) if (now - v.start > windowMs) rateBuckets.delete(k);
-    }
-    const key = `${name}:${keyFn(req)}`;
-    let b = rateBuckets.get(key);
-    if (!b || now - b.start >= windowMs) { b = { start: now, count: 0 }; rateBuckets.set(key, b); }
-    b.count++;
-    if (b.count > max) return bad(res, 'Too many requests, slow down', 429);
-    next();
-  };
-
-  const isSameOrigin = (req) => {
-    const expected = baseOrigin || (req.get('host') ? `${req.protocol}://${req.get('host')}` : null);
-    const origin = req.get('origin');
-    if (origin) return !!expected && origin === expected;
-    const referer = req.get('referer');
-    if (referer) {
-      try { return !!expected && new URL(referer).origin === expected; } catch { return false; }
-    }
-    return true;
-  };
-
+  const secure = config.baseUrl.startsWith('https');
   const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((s) => s.trim().split('=')).filter((a) => a[0]).map(([k, ...v]) => {
     try { return [k, decodeURIComponent(v.join('='))]; } catch { return [k, v.join('=')]; }
   }));
   const setCookie = (res, name, val, maxAge) => res.append('Set-Cookie', `${name}=${encodeURIComponent(val)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
-  const pruneMap = (map, maxSize = Infinity) => {
-    const now = Date.now();
-    for (const [k, v] of map) if ((typeof v === 'number' ? v : v.exp) < now) map.delete(k);
-    while (map.size > maxSize) map.delete(map.keys().next().value);
-  };
+  const pruneMap = (map) => { const now = Date.now(); for (const [k, v] of map) if ((typeof v === 'number' ? v : v.exp) < now) map.delete(k); };
   app.locals.sessions = sessions;
 
   const inviteUrl = config.clientId
     ? `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(config.clientId)}&scope=bot%20applications.commands&permissions=1099511745696`
     : null;
 
-  // Lightweight unauthenticated healthcheck for hosting/uptime monitors (no tenant data)
-  app.get('/healthz', (req, res) => {
-    let dbOk = true;
-    try { db.prepare('SELECT 1').get(); } catch { dbOk = false; }
-    const gatewayOk = client.ws?.status === 0;
-    res.status(dbOk ? 200 : 503).json({
-      ok: dbOk,
-      gatewayOk,
-      dbOk,
-      uptimeSec: Math.round(process.uptime()),
-    });
-  });
-
   // ---------- Discord login ----------
   const redirectUri = `${config.baseUrl}/auth/callback`;
-  app.get('/auth/login', rateLimit('auth_login', 5 * 60e3, 30), (req, res) => {
-    pruneMap(states, MAX_STATES - 1);
+  app.get('/auth/login', (req, res) => {
+    pruneMap(states);
     const state = crypto.randomBytes(16).toString('hex');
     states.set(state, Date.now() + 10 * 60e3);
     setCookie(res, 'st', state, 600);
     res.redirect(`https://discord.com/api/oauth2/authorize?${new URLSearchParams({ client_id: config.clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'identify guilds', state })}`);
   });
-  app.get('/auth/callback', rateLimit('auth_cb', 5 * 60e3, 30), ah(async (req, res) => {
-    pruneMap(sessions, MAX_SESSIONS - 1);
+  app.get('/auth/callback', ah(async (req, res) => {
+    pruneMap(sessions);
     const { code, state, error } = req.query;
-    const cookieSt = cookies(req).st;
-    setCookie(res, 'st', '', 0);
     if (error) {
       console.warn('OAuth callback error from Discord:', error);
-      return res.status(400).send('Discord canceled login. <a href="/">Go back</a>');
+      return res.status(400).send(`Discord canceled login (${error}). <a href="/">Go back</a>`);
     }
     if (!code) return res.status(400).send('Missing Discord authorization code. <a href="/">Go back</a>');
-    const stateStr = typeof state === 'string' ? state : '';
-    const stateExp = stateStr ? states.get(stateStr) : 0;
-    if (!stateStr || !(stateExp > Date.now())) {
-      console.warn('OAuth state missing or expired:', { hasState: !!stateStr, stateKnown: !!stateExp, hasCookie: !!cookieSt });
+    const cookieSt = cookies(req).st;
+    const stateExp = state ? states.get(state) : 0;
+    if (!state || !(stateExp > Date.now())) {
+      console.warn('OAuth state missing or expired:', { hasState: !!state, stateKnown: !!stateExp, hasCookie: !!cookieSt });
       return res.status(400).send('Login expired (start from the dashboard Log in button and do not restart the bot mid-login). <a href="/">Go back</a>');
     }
-    if (!cookieSt || !timingSafeEqualStr(cookieSt, stateStr)) {
-      console.warn('OAuth state cookie missing or mismatch');
+    if (cookieSt && cookieSt !== state) {
+      console.warn('OAuth state cookie mismatch');
       return res.status(400).send('Login session mismatch. <a href="/">Go back and try again</a>');
     }
-    states.delete(stateStr);
+    states.delete(state);
     const tok = await fetch('https://discord.com/api/oauth2/token', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret, grant_type: 'authorization_code', code: String(code), redirect_uri: redirectUri }),
     }).then((r) => r.json());
     if (!tok.access_token) {
       console.warn('OAuth token exchange failed:', tok);
-      return res.status(400).send('Discord login failed (check CLIENT_ID / CLIENT_SECRET in .env). <a href="/">Go back</a>');
+      return res.status(400).send(`Discord login failed (${tok.error_description || tok.error || 'check CLIENT_ID / CLIENT_SECRET in .env'}). <a href="/">Go back</a>`);
     }
     const [u, uGuilds] = await Promise.all([
       fetch('https://discord.com/api/users/@me', { headers: { Authorization: `Bearer ${tok.access_token}` } }).then((r) => r.json()),
       fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: `Bearer ${tok.access_token}` } }).then((r) => r.ok ? r.json() : []).catch(() => []),
     ]);
-    if (!u?.id || !isAllowedUser(u.id)) {
-      return res.status(403).send('This dashboard is private. Your account is not authorized to access it.');
-    }
-    const userGuildIds = Array.isArray(uGuilds) ? new Set(uGuilds.map((x) => x.id)) : new Set();
-    const accessible = await getAccessibleGuilds(client, u.id, userGuildIds);
+    const userGuildIds = Array.isArray(uGuilds) && uGuilds.length ? new Set(uGuilds.map((x) => x.id)) : null;
+    const accessible = u?.id ? await getAccessibleGuilds(client, u.id, userGuildIds) : [];
     if (!accessible.length) {
       console.warn(`OAuth user ${u?.id} (${u?.username}) has no accessible guilds. Bot is in ${client.guilds.cache.size} guild(s).`);
       return res.status(403).send('This dashboard is private. Your account does not have access to any server the bot is currently in.');
@@ -230,24 +168,15 @@ function createApp(client) {
     setCookie(res, 'sid', sid, 7 * 86400);
     res.redirect('/');
   }));
-  app.post('/auth/logout', (req, res) => {
-    if (req.get('x-dash') !== '1' || !isSameOrigin(req)) return bad(res, 'Bad request', 403);
-    sessions.delete(cookies(req).sid);
-    setCookie(res, 'sid', '', 0);
-    res.json({ ok: true });
-  });
+  app.get('/auth/logout', (req, res) => { sessions.delete(cookies(req).sid); setCookie(res, 'sid', '', 0); res.redirect('/'); });
 
   // ---------- API (strictly scoped by server ID + live owner/admin-role check) ----------
   const api = express.Router();
   api.use(ah(async (req, res, next) => {
-    const sid = cookies(req).sid;
-    const s = sessions.get(sid);
-    if (!s || s.exp < Date.now() || !isAllowedUser(s.user?.id)) {
-      if (sid) sessions.delete(sid);
-      return bad(res, 'auth', 401);
-    }
+    const s = sessions.get(cookies(req).sid);
+    if (!s || s.exp < Date.now()) { sessions.delete(cookies(req).sid); return bad(res, 'auth', 401); }
     const isMutating = !['GET', 'HEAD'].includes(req.method);
-    if (isMutating && (req.get('x-dash') !== '1' || !isSameOrigin(req))) return bad(res, 'Bad request', 403);
+    if (isMutating && req.get('x-dash') !== '1') return bad(res, 'Bad request', 403);
     req.session = s;
 
     if (req.path === '/guilds' && req.method === 'GET') {
@@ -303,7 +232,6 @@ function createApp(client) {
       limits: config.limits,
       guild: {
         channels: [...g.channels.cache.filter((c) => c.isTextBased() && !c.isThread()).values()].sort((a, b) => a.rawPosition - b.rawPosition || 0).map((c) => ({ id: c.id, name: c.name })),
-        voiceChannels: [...g.channels.cache.filter((c) => c.isVoiceBased?.()).values()].sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0)).map((c) => ({ id: c.id, name: c.name })),
         roles: [...g.roles.cache.filter((r) => r.id !== g.id && !r.managed).values()].sort((a, b) => b.position - a.position).map((r) => ({ id: r.id, name: r.name })),
       },
     });
@@ -420,7 +348,7 @@ function createApp(client) {
   });
 
   // ----- logs -----
-  api.get('/logs', rateLimit('logs_read', 60e3, 90, (req) => req.session.user.id), (req, res) => {
+  api.get('/logs', (req, res) => {
     const g = req.g, q = req.query;
     const days = Math.max(1, Math.min(Number(q.days) || 7, config.limits.searchDays));
     let sql = 'SELECT * FROM logs WHERE guild_id=? AND ts>=?';
@@ -467,11 +395,11 @@ function createApp(client) {
     const m = r?.ref && db.prepare('SELECT attachments FROM messages WHERE id=? AND guild_id=?').get(r.ref, req.g.id);
     const a = m && JSON.parse(dec(m.attachments) || '[]')[Number(req.params.n)];
     if (!a?.path || !fs.existsSync(a.path)) return bad(res, 'File not available', 404);
-    res.set({ 'Content-Disposition': safeDownloadHeader(a.name), 'Content-Type': 'application/octet-stream' });
+    res.set({ 'Content-Disposition': `attachment; filename="${encodeURIComponent(a.name)}"`, 'Content-Type': 'application/octet-stream' });
     res.send(decBuf(fs.readFileSync(a.path)));
   });
 
-  api.get('/export', rateLimit('logs_export', 5 * 60e3, 15, (req) => req.session.user.id), (req, res) => {
+  api.get('/export', (req, res) => {
     const rows = db.prepare('SELECT * FROM logs WHERE guild_id=? AND ts>=? ORDER BY ts DESC LIMIT 50000').all(req.g.id, Date.now() - config.limits.searchDays * 864e5);
     const out = ['time,category,event,status,actor_id,user_id,channel_id,content',
       ...rows.map((r) => [new Date(r.ts).toISOString(), r.category, r.event, r.status, r.actor_id, r.user_id, r.channel_id, humanize(req.g, dec(r.content))].map(csv).join(','))].join('\n');
@@ -500,12 +428,13 @@ function createApp(client) {
 
   // ----- full-server backups (manual & auto, strictly per server ID) -----
   api.get('/server-backups', (req, res) => {
-    res.json({ backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id), sealingActive: !!config.backupPublicKey });
+    res.json({ backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   });
-  api.post('/server-backups', rateLimit('backup_create', 5 * 60e3, 10, (req) => `${req.session.user.id}:${req.g.id}`), ah(async (req, res) => {
+  api.post('/server-backups', ah(async (req, res) => {
     const messagesPerChannel = req.body?.messagesPerChannel !== undefined ? Number(req.body.messagesPerChannel) : 50;
     const backup = await SB.createServerBackup(req.g, { type: 'manual', label: req.body?.label || null, createdBy: req.session.user.id, messagesPerChannel });
-    res.json({ backup, backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id), sealingActive: !!config.backupPublicKey });
+    await M.backupNow().catch(() => {});
+    res.json({ backup, backups: SB.listServerBackups(req.g.id), auto: SB.getAutoConfig(req.g.id) });
   }));
   api.put('/server-backups/auto', (req, res) => {
     const auto = SB.setAutoConfig(req.g.id, {
@@ -515,184 +444,67 @@ function createApp(client) {
     });
     res.json({ ok: true, auto });
   });
-  const sendBackupDownload = (req, res, privateKey = null) => {
+  api.get('/server-backups/:id/download', (req, res) => {
     if (!req.access.canEdit) return bad(res, 'Only the server owner or configured admin role can download server backups', 403);
-    try {
-      const loaded = SB.readServerBackup(req.g.id, req.params.id, { privateKey });
-      if (!loaded) return bad(res, 'Backup not found', 404);
-      const fname = `server-backup-${req.g.id}-${loaded.meta.id}.json`;
-      res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': safeDownloadHeader(fname) }).send(JSON.stringify(loaded.data, null, 2));
-    } catch (e) {
-      if (e.code === 'SEALED_KEY_REQUIRED' || e.code === 'SEALED_KEY_INVALID') return bad(res, e.message, 400, { code: e.code });
-      throw e;
-    }
-  };
-  api.get('/server-backups/:id/download', (req, res) => sendBackupDownload(req, res, null));
-  api.post('/server-backups/:id/download', (req, res) => sendBackupDownload(req, res, req.body?.privateKey || null));
+    const loaded = SB.readServerBackup(req.g.id, req.params.id);
+    if (!loaded) return bad(res, 'Backup not found', 404);
+    const fname = `server-backup-${req.g.id}-${loaded.meta.id}.json`;
+    res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${fname}"` }).send(JSON.stringify(loaded.data, null, 2));
+  });
   api.delete('/server-backups/:id', (req, res) => {
     const ok = SB.deleteServerBackup(req.g.id, req.params.id);
     if (!ok) return bad(res, 'Backup not found', 404);
     res.json({ ok: true, backups: SB.listServerBackups(req.g.id) });
   });
-  api.post('/server-backups/:id/restore', rateLimit('backup_restore', 5 * 60e3, 8, (req) => `${req.session.user.id}:${req.g.id}`), ah(async (req, res) => {
-    try {
-      const stats = await SB.restoreServerBackup(req.g, req.params.id, {
-        clearExisting: !!req.body?.clearExisting,
-        safetyBackup: req.body?.safetyBackup !== false,
-        restoreMessages: req.body?.restoreMessages !== false,
-        restoreEmojis: req.body?.restoreEmojis !== false,
-        privateKey: req.body?.privateKey || null,
-        actorId: req.session.user.id,
-      });
-      res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });
-    } catch (e) {
-      if (e.code === 'SEALED_KEY_REQUIRED' || e.code === 'SEALED_KEY_INVALID') return bad(res, e.message, 400, { code: e.code });
-      throw e;
-    }
+  api.post('/server-backups/:id/restore', ah(async (req, res) => {
+    const stats = await SB.restoreServerBackup(req.g, req.params.id, {
+      clearExisting: !!req.body?.clearExisting,
+      safetyBackup: req.body?.safetyBackup !== false,
+      restoreMessages: req.body?.restoreMessages !== false,
+      restoreEmojis: req.body?.restoreEmojis !== false,
+      actorId: req.session.user.id,
+    });
+    res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });
   }));
-  api.post('/server-backups/restore-json', rateLimit('backup_restore', 5 * 60e3, 8, (req) => `${req.session.user.id}:${req.g.id}`), ah(async (req, res) => {
+  api.post('/server-backups/restore-json', ah(async (req, res) => {
     const snap = req.body?.snapshot;
-    if (!snap || typeof snap !== 'object' || !snap.server || typeof snap.server !== 'object') return bad(res, 'Invalid backup JSON file');
-    if (!isValidSnowflake(String(snap.server.id || '')) || String(snap.server.id) !== String(req.g.id)) {
-      return bad(res, 'Access denied: snapshot server ID is missing or belongs to a different server', 403);
-    }
+    if (!snap || typeof snap !== 'object' || !snap.server) return bad(res, 'Invalid backup JSON file');
+    if (snap.server.id && String(snap.server.id) !== String(req.g.id)) return bad(res, 'Access denied: this backup belongs to a different server', 403);
     const stats = await SB.restoreSnapshot(req.g, snap, {
       clearExisting: !!req.body?.clearExisting,
       safetyBackup: req.body?.safetyBackup !== false,
       restoreMessages: req.body?.restoreMessages !== false,
       restoreEmojis: req.body?.restoreEmojis !== false,
       actorId: req.session.user.id,
-      allowRemoteUrls: false,
     });
     res.json({ ok: true, stats, backups: SB.listServerBackups(req.g.id) });
   }));
 
-  // ----- voice keep-alive & auto-reconnect -----
-  const validVoiceChannel = (g, id) => { const c = g.channels.cache.get(id); return !!c && !!c.isVoiceBased?.(); };
-  const voicePayload = (g) => {
-    const st = V.getVoiceStatus(g, g.id);
-    return {
-      config: st.config,
-      state: { ...st.state, lastDisconnectReason: humanize(g, st.state.lastDisconnectReason) },
-      voiceChannels: [...g.channels.cache.filter((c) => c.isVoiceBased?.()).values()]
-        .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
-        .map((c) => ({ id: c.id, name: c.name })),
-    };
-  };
-
-  api.get('/voice', (req, res) => res.json(voicePayload(req.g)));
-  api.put('/voice/settings', (req, res) => {
-    const g = req.g, b = req.body || {};
-    const patch = {};
-    if ('channelId' in b) {
-      if (b.channelId && !validVoiceChannel(g, b.channelId)) return bad(res, 'That voice channel is not available');
-      patch.channelId = b.channelId || null;
-    }
-    if ('silentFrames' in b) patch.silentFrames = !!b.silentFrames;
-    if ('autoReconnect' in b) patch.autoReconnect = !!b.autoReconnect;
-    if ('intervalSec' in b) {
-      const sec = Number(b.intervalSec);
-      if (!Number.isFinite(sec) || sec < V.MIN_INTERVAL_SEC || sec > V.MAX_INTERVAL_SEC) {
-        return bad(res, `Interval must be between ${V.MIN_INTERVAL_SEC} and ${V.MAX_INTERVAL_SEC} seconds`);
-      }
-      patch.intervalSec = sec;
-    }
-    if ('selfDeaf' in b) patch.selfDeaf = !!b.selfDeaf;
-    if ('selfMute' in b) patch.selfMute = !!b.selfMute;
-    V.setVoiceConfig(g.id, patch, g);
-    res.json(voicePayload(g));
-  });
-  api.post('/voice/join', ah(async (req, res) => {
-    const g = req.g, b = req.body || {};
-    const cfg = V.getVoiceConfig(g.id);
-    const channelId = b.channelId || cfg.channelId;
-    if (!channelId || !validVoiceChannel(g, channelId)) return bad(res, 'Pick an available voice channel first');
-    await V.joinChannel(g, channelId);
-    res.json(voicePayload(g));
-  }));
-  api.post('/voice/leave', (req, res) => {
-    V.leaveChannel(req.g.id, req.g);
-    res.json(voicePayload(req.g));
-  });
-  api.post('/voice/silent-frame', (req, res) => {
-    try {
-      const sent = V.sendSilentOpusFrame(req.g.id, req.g);
-      res.json({ ...sent, ...voicePayload(req.g) });
-    } catch (e) {
-      return bad(res, e.message);
-    }
-  });
-
-  // ----- storage & DB backups (host-wide stats restricted to OPERATOR_USER_IDS) -----
+  // ----- storage & DB backups -----
   api.get('/storage', (req, res) => {
     const c = (sql) => db.prepare(sql).get(req.g.id).c;
-    const out = {
-      messages: c('SELECT COUNT(*) c FROM messages WHERE guild_id=? AND ignored=0'),
-      logs: c('SELECT COUNT(*) c FROM logs WHERE guild_id=?'),
-      filesBytes: guildFilesBytes(req.g.id),
-      backupsBytes: dirSize(path.join('data', 'server-backups', req.g.id)),
-      quotas: config.quotas,
-      sealingActive: !!config.backupPublicKey,
-    };
-    if (isOperator(req.session.user.id)) {
-      out.isOperator = true;
-      out.dbBytes = db.dbPath && fs.existsSync(db.dbPath) ? fs.statSync(db.dbPath).size : 0;
-      out.lastBackup = Number(db.getMeta('last_backup') || 0) || null;
-      out.backups = M.listBackups();
-    }
-    res.json(out);
+    res.json({
+      messages: c('SELECT COUNT(*) c FROM messages WHERE guild_id=? AND ignored=0'), logs: c('SELECT COUNT(*) c FROM logs WHERE guild_id=?'),
+      filesBytes: guildFilesBytes(req.g.id), dbBytes: db.dbPath && fs.existsSync(db.dbPath) ? fs.statSync(db.dbPath).size : 0,
+      lastBackup: Number(db.getMeta('last_backup') || 0) || null, backups: M.listBackups(),
+    });
   });
-  api.post('/backup', ah(async (req, res) => {
-    if (!isOperator(req.session.user.id)) return bad(res, 'Only the bot operator can trigger global database backups', 403);
-    res.json({ name: await M.backupNow() });
-  }));
+  api.post('/backup', ah(async (req, res) => res.json({ name: await M.backupNow() })));
 
   api.get('/stream', (req, res) => {
     const guildId = req.g.id;
-    const sseKey = `${req.session.user.id}:${guildId}`;
-    const curCount = sseCounts.get(sseKey) || 0;
-    if (curCount >= MAX_SSE_PER_KEY) return bad(res, 'Too many live streams open', 429);
-    sseCounts.set(sseKey, curCount + 1);
-
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write('retry: 3000\n\n');
     const send = (e) => { if (e.guildId === guildId) res.write(`data: ${JSON.stringify({ ...e, title: humanize(req.g, e.title), summary: humanize(req.g, e.summary) })}\n\n`); };
-    const sendVoice = (e) => {
-      if (e.guildId === guildId) {
-        res.write(`event: voice\ndata: ${JSON.stringify({ ...e, state: { ...e.state, lastDisconnectReason: humanize(req.g, e.state?.lastDisconnectReason) } })}\n\n`);
-      }
-    };
     L.bus.on('log', send);
-    V.bus.on('voice', sendVoice);
     const hb = setInterval(() => res.write(': hb\n\n'), 25000);
-    req.on('close', () => {
-      L.bus.off('log', send);
-      V.bus.off('voice', sendVoice);
-      clearInterval(hb);
-      const rem = (sseCounts.get(sseKey) || 1) - 1;
-      if (rem <= 0) sseCounts.delete(sseKey);
-      else sseCounts.set(sseKey, rem);
-    });
+    req.on('close', () => { L.bus.off('log', send); clearInterval(hb); });
   });
 
-  // Short, stable address for the Developer Portal "Custom URL" install link.
-  app.get('/invite', (req, res) => (inviteUrl ? res.redirect(302, inviteUrl) : res.status(404).send('Invite link is not configured (set CLIENT_ID).')));
   app.get(['/privacy', '/privacy-policy'], (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'privacy.html')));
   app.get(['/terms', '/terms-of-service'], (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'terms.html')));
   app.use('/api', api);
   app.use(express.static(path.join(__dirname, '..', 'public')));
-
-  // Last-resort error handler: Express's default handler prints stack traces outside production,
-  // which would leak file paths and internals from any route not wrapped in `ah`.
-  app.use((err, req, res, next) => {
-    if (res.headersSent) return next(err);
-    const status = err?.type === 'entity.too.large' || err?.status === 413 ? 413
-      : (err?.type === 'entity.parse.failed' || err?.status === 400) ? 400
-      : 500;
-    if (status === 500) console.error('unhandled error:', err);
-    const msg = status === 413 ? 'Request too large' : status === 400 ? 'Bad request' : 'Internal server error';
-    res.status(status).json({ error: msg });
-  });
   return app;
 }
 

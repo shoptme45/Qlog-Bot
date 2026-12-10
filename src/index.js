@@ -7,7 +7,7 @@ const commands = require('./commands');
 const maintenance = require('./maintenance');
 const serverBackup = require('./serverBackup');
 const dashboard = require('./server');
-const voice = require('./voice');
+const consoleCli = require('./console');
 
 const client = new Client({
   intents: [I.Guilds, I.GuildMembers, I.GuildMessages, I.MessageContent, I.GuildVoiceStates,
@@ -34,11 +34,6 @@ client.once(Events.ClientReady, async () => {
       continue;
     }
     await initGuild(g);
-    // Older versions registered commands per server; they show up as duplicates beside the global ones.
-    const stale = await g.commands.fetch().catch(() => null);
-    if (stale?.size) {
-      await g.commands.set([]).then(() => console.log(`Removed ${stale.size} stale server-specific command(s) in ${g.name}`)).catch(() => {});
-    }
     active.push(g);
   }
   if (!active.length) {
@@ -48,7 +43,7 @@ client.once(Events.ClientReady, async () => {
   maintenance.start(client);
   serverBackup.startAutoBackups(client);
   dashboard.start(client);
-  voice.restoreVoiceConnections(client).catch((e) => console.error('voice restore failed:', e.message));
+  consoleCli.start(client);
   setInterval(events.purge, 15 * 60 * 1000);
   console.log(`Ready in ${active.length} server(s): ${active.map((g) => g.name).join(', ') || 'none'}`);
 });
