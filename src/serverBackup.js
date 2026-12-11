@@ -313,10 +313,15 @@ function listServerBackups(guildId) {
   ).all(guildId);
 }
 
-function readServerBackup(guildId, backupId) {
+function readServerBackup(guildId, backupId, decryptKey = null) {
   const row = db.prepare('SELECT * FROM server_backups WHERE guild_id=? AND id=?').get(guildId, Number(backupId));
   if (!row || !fs.existsSync(row.file_path)) return null;
-  const data = JSON.parse(decBuf(fs.readFileSync(row.file_path)).toString('utf8'));
+  let data;
+  try {
+    data = JSON.parse(decBuf(fs.readFileSync(row.file_path), decryptKey).toString('utf8'));
+  } catch {
+    throw new Error(`Could not decrypt backup #${backupId} — ENCRYPTION_KEY in .env does not match the key used when it was created (or the file is corrupted).`);
+  }
   if (data?.server?.id && String(data.server.id) !== String(guildId)) return null;
   return { meta: row, data };
 }
@@ -330,7 +335,7 @@ function deleteServerBackup(guildId, backupId) {
   return true;
 }
 
-async function replayChannelMessages(ch, messages, mediaDir, stats) {
+async function replayChannelMessages(ch, messages, mediaDir, stats, decryptKey = null) {
   if (!messages?.length || !ch?.isTextBased?.()) return;
   let webhook = null;
   try {
@@ -345,7 +350,7 @@ async function replayChannelMessages(ch, messages, mediaDir, stats) {
         if (a.file && mediaDir) {
           const p = path.join(mediaDir, path.basename(a.file));
           if (fs.existsSync(p)) {
-            try { buf = decBuf(fs.readFileSync(p)); } catch { buf = null; }
+            try { buf = decBuf(fs.readFileSync(p), decryptKey); } catch { buf = null; }
           }
         }
         if (!buf && a.url) {
@@ -394,7 +399,7 @@ async function replayChannelMessages(ch, messages, mediaDir, stats) {
   }
 }
 
-async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBackup = true, restoreMessages = true, restoreEmojis = true, mediaDir = null, actorId = null } = {}) {
+async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBackup = true, restoreMessages = true, restoreEmojis = true, mediaDir = null, actorId = null, decryptKey = null } = {}) {
   if (!snap || typeof snap !== 'object' || !snap.server) throw new Error('Invalid backup snapshot');
   if (snap.server.id && String(snap.server.id) !== String(guild.id)) {
     throw new Error('Access denied: this backup belongs to a different server');
@@ -582,7 +587,7 @@ async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBacku
         if (curMsgs && curMsgs.size === 0) shouldReplay = true;
       }
       if (shouldReplay) {
-        await replayChannelMessages(targetChannel, ch.messages, mediaDir, stats);
+        await replayChannelMessages(targetChannel, ch.messages, mediaDir, stats, decryptKey);
       }
     }
   }
@@ -633,7 +638,7 @@ async function restoreSnapshot(guild, snap, { clearExisting = false, safetyBacku
 }
 
 async function restoreServerBackup(guild, backupId, opts = {}) {
-  const loaded = readServerBackup(guild.id, backupId);
+  const loaded = readServerBackup(guild.id, backupId, opts.decryptKey || null);
   if (!loaded) throw new Error('Backup not found for this server');
   return restoreSnapshot(guild, loaded.data, { ...opts, mediaDir: loaded.meta.media_dir || null });
 }

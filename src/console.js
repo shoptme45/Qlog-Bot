@@ -3,6 +3,17 @@ const db = require('./db');
 const M = require('./maintenance');
 const SB = require('./serverBackup');
 
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / 1048576).toFixed(1)} MB`;
+}
+
+function fmtDate(ts) {
+  return new Date(Number(ts || 0)).toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+}
+
 function resolveGuild(client, guildId) {
   if (guildId) {
     const g = client.guilds.cache.get(guildId);
@@ -25,12 +36,13 @@ async function handleLine(client, raw) {
   if (cmd === 'help' || cmd === '?') {
     console.log([
       'Console commands:',
-      '  servers                                     List connected servers and IDs',
-      '  backup list [guild_id]                      List saved server backups',
-      '  backup create [guild_id] [label]            Create a manual full-server backup',
-      '  backup restore <id> [guild_id] [--exact]    Restore backup (add --exact for full revert)',
-      '  db list                                     List SQLite database backups',
-      '  db backup                                   Create a SQLite database backup now',
+      '  servers                                                  List connected servers and IDs',
+      '  backup list [guild_id]                                   List saved server backups (aligned table)',
+      '  backup create [guild_id] [label]                         Create a manual full-server backup',
+      '  backup restore <id> [guild_id] [--exact] [--key <key>]   Restore backup (--exact for full 1:1 revert)',
+      '  backup delete <id> [guild_id]                            Delete a saved server backup',
+      '  db list                                                  List SQLite database backups',
+      '  db backup                                                Create a SQLite database backup now',
     ].join('\n'));
     return;
   }
@@ -64,9 +76,25 @@ async function handleLine(client, raw) {
       const rows = SB.listServerBackups(g.id);
       if (!rows.length) return console.log(`No server backups for ${g.name} (${g.id}).`);
       console.log(`Backups for ${g.name} (${g.id}):`);
-      for (const b of rows) {
-        const dt = new Date(b.created_at).toISOString();
-        console.log(`  #${b.id} [${b.type}] ${b.label || '(no label)'} — ${b.role_count} roles, ${b.channel_count} ch, ${b.message_count || 0} msgs, ${b.media_count || 0} files — ${dt}`);
+      const table = [
+        ['ID', 'TYPE', 'ROLES', 'CH', 'MSGS', 'FILES', 'SIZE', 'DATE', 'LABEL'],
+        ...rows.map((b) => [
+          `#${b.id}`,
+          String(b.type || 'manual'),
+          String(b.role_count || 0),
+          String(b.channel_count || 0),
+          String(b.message_count || 0),
+          String(b.media_count || 0),
+          fmtBytes(b.size_bytes),
+          fmtDate(b.created_at),
+          b.label || '(no label)',
+        ]),
+      ];
+      const widths = table[0].map((_, idx) => Math.max(...table.map((r) => r[idx].length)));
+      for (let i = 0; i < table.length; i++) {
+        const rowStr = table[i].map((cell, idx) => (idx === table[i].length - 1 ? cell : cell.padEnd(widths[idx]))).join('  ');
+        console.log('  ' + rowStr);
+        if (i === 0) console.log('  ' + widths.map((w) => '-'.repeat(w)).join('  '));
       }
       return;
     }
@@ -81,12 +109,41 @@ async function handleLine(client, raw) {
       return;
     }
 
+    if (sub === 'delete' || sub === 'rm') {
+      const backupId = parts[2];
+      if (!backupId || !/^\d+$/.test(backupId)) {
+        return console.log('Usage: backup delete <id> [guild_id]');
+      }
+      let guildId = parts[3] || null;
+      if (!guildId) {
+        const row = db.prepare('SELECT guild_id FROM server_backups WHERE id=?').get(Number(backupId));
+        if (row?.guild_id) guildId = row.guild_id;
+      }
+      const g = resolveGuild(client, guildId);
+      const ok = SB.deleteServerBackup(g.id, backupId);
+      console.log(ok ? `Deleted backup #${backupId} from ${g.name} (${g.id}).` : `Backup #${backupId} not found for ${g.name} (${g.id}).`);
+      return;
+    }
+
     if (sub === 'restore') {
-      const flags = new Set(parts.slice(2).filter((p) => p.startsWith('--')));
-      const args = parts.slice(2).filter((p) => !p.startsWith('--'));
+      const rest = parts.slice(2);
+      const flags = new Set();
+      const args = [];
+      let decryptKey = null;
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--key' && rest[i + 1]) {
+          decryptKey = rest[++i];
+        } else if (rest[i].startsWith('--key=')) {
+          decryptKey = rest[i].slice(6);
+        } else if (rest[i].startsWith('--')) {
+          flags.add(rest[i]);
+        } else {
+          args.push(rest[i]);
+        }
+      }
       const backupId = args[0];
       if (!backupId || !/^\d+$/.test(backupId)) {
-        return console.log('Usage: backup restore <id> [guild_id] [--exact] [--no-safety] [--no-messages] [--no-emojis]');
+        return console.log('Usage: backup restore <id> [guild_id] [--exact] [--no-safety] [--no-messages] [--no-emojis] [--key <old_key>]');
       }
       let guildId = args[1] || null;
       if (!guildId) {
@@ -102,6 +159,7 @@ async function handleLine(client, raw) {
         restoreMessages: !flags.has('--no-messages'),
         restoreEmojis: !flags.has('--no-emojis'),
         actorId: 'console',
+        decryptKey,
       });
       console.log(
         `Restore complete: ${stats.rolesCreated} roles created, ${stats.rolesUpdated} updated, ` +
@@ -112,7 +170,7 @@ async function handleLine(client, raw) {
       return;
     }
 
-    console.log('Usage: backup list [guild_id] | backup create [guild_id] [label] | backup restore <id> [guild_id] [--exact]');
+    console.log('Usage: backup list [guild_id] | backup create [guild_id] [label] | backup restore <id> [guild_id] [--exact] | backup delete <id> [guild_id]');
     return;
   }
 
@@ -125,7 +183,7 @@ function start(client) {
   rl.on('line', (line) => {
     handleLine(client, line).catch((e) => console.error('Console command error:', e.message));
   });
-  console.log('Console ready. Type "help" for commands (e.g. "backup list", "backup restore <id>").');
+  console.log('Console ready. Type "help" for commands (e.g. "backup list", "backup restore <id>", "backup delete <id>").');
   return rl;
 }
 

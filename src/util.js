@@ -8,8 +8,9 @@ function encBuf(buf) {
   const data = Buffer.concat([c.update(buf), c.final()]);
   return Buffer.concat([iv, c.getAuthTag(), data]);
 }
-function decBuf(buf) {
-  const d = crypto.createDecipheriv('aes-256-gcm', key, buf.subarray(0, 12));
+function decBuf(buf, customSecret = null) {
+  const k = customSecret ? crypto.createHash('sha256').update(String(customSecret)).digest() : key;
+  const d = crypto.createDecipheriv('aes-256-gcm', k, buf.subarray(0, 12));
   d.setAuthTag(buf.subarray(12, 28));
   return Buffer.concat([d.update(buf.subarray(28)), d.final()]);
 }
