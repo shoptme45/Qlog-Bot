@@ -29,7 +29,11 @@ function resolveGuild(client, guildId) {
 async function handleLine(client, raw) {
   const line = String(raw || '').trim();
   if (!line) return;
-  const parts = line.split(/\s+/);
+  const parts = [];
+  for (const m of line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    parts.push(m[1] ?? m[2] ?? m[3]);
+  }
+  if (!parts.length) return;
   const cmd = parts[0].toLowerCase();
   const sub = (parts[1] || '').toLowerCase();
 
@@ -43,7 +47,14 @@ async function handleLine(client, raw) {
       '  backup delete <id> [guild_id]                            Delete a saved server backup',
       '  db list                                                  List SQLite database backups',
       '  db backup                                                Create a SQLite database backup now',
+      '  key                                                      Show currently loaded ENCRYPTION_KEY from .env',
     ].join('\n'));
+    return;
+  }
+
+  if (cmd === 'key' || (cmd === 'backup' && sub === 'key')) {
+    const k = process.env.ENCRYPTION_KEY || '';
+    console.log(`Current ENCRYPTION_KEY: ${JSON.stringify(k)} (length: ${k.length})`);
     return;
   }
 
